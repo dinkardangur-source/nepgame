@@ -844,3 +844,186 @@ export function createCastlePlasterTexture(): THREE.CanvasTexture {
   texture.colorSpace = THREE.SRGBColorSpace;
   return texture;
 }
+
+/**
+ * Warm Newari kiln-fired terracotta brickwork for Nepalese palaces, temples, and fort walls
+ */
+export function createTerracottaBrickTexture(): THREE.CanvasTexture {
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return new THREE.CanvasTexture(canvas);
+
+  ctx.fillStyle = '#5a2d22';
+  ctx.fillRect(0, 0, size, size);
+
+  let seed = 4219;
+  const rand = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+
+  const rows = 20;
+  const cols = 10;
+  const rowH = size / rows;
+  const colW = size / cols;
+
+  for (let r = 0; r < rows; r++) {
+    const xOffset = (r % 2) * (colW * 0.5);
+    for (let c = -1; c <= cols; c++) {
+      const bx = c * colW + xOffset;
+      const by = r * rowH;
+      const shade = rand();
+      const red = Math.round(145 + shade * 38);
+      const green = Math.round(68 + shade * 24);
+      const blue = Math.round(48 + shade * 18);
+      ctx.fillStyle = `rgb(${red}, ${green}, ${blue})`;
+      ctx.fillRect(bx + 1.5, by + 1.5, colW - 3, rowH - 3);
+
+      // Subtle bevel highlight on top edge of brick
+      ctx.fillStyle = 'rgba(255, 200, 175, 0.14)';
+      ctx.fillRect(bx + 2, by + 2, colW - 4, 2);
+    }
+  }
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  texture.repeat.set(3, 3);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+/**
+ * Warm clay terracotta roof tiles matching the Nepalese pagoda & hipped roofs in reference sheets
+ */
+export function createTerracottaTileTexture(): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return new THREE.CanvasTexture(canvas);
+
+  ctx.fillStyle = '#b45a3a';
+  ctx.fillRect(0, 0, size, size);
+
+  const rows = 14;
+  const cols = 18;
+  const rowH = size / rows;
+  const colW = size / cols;
+
+  for (let r = 0; r < rows; r++) {
+    const y = r * rowH;
+    const alt = r % 2 === 0 ? 10 : -8;
+    ctx.fillStyle = `rgb(${182 + alt}, ${90 + Math.round(alt * 0.6)}, ${56 + Math.round(alt * 0.4)})`;
+    ctx.fillRect(0, y + 2, size, rowH - 3);
+
+    // Tile course shadow line
+    ctx.fillStyle = 'rgba(55, 20, 12, 0.5)';
+    ctx.fillRect(0, y, size, 2.2);
+
+    // Highlight edge
+    ctx.fillStyle = 'rgba(255, 205, 165, 0.22)';
+    ctx.fillRect(0, y + 2.5, size, 1.5);
+
+    for (let c = 0; c < cols; c++) {
+      const cx = (c + (r % 2) * 0.5) * colW;
+      ctx.fillStyle = 'rgba(60, 22, 14, 0.42)';
+      ctx.fillRect(cx, y, 1.8, rowH);
+    }
+  }
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  texture.repeat.set(3, 3);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+/**
+ * Nepalese double-pennant crimson flag with deep blue border and Moon/Sun emblems (transparent background)
+ */
+export function createNepaleseDoublePennantTexture(): THREE.CanvasTexture {
+  const w = 256;
+  const h = 320;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return new THREE.CanvasTexture(canvas);
+
+  ctx.clearRect(0, 0, w, h);
+
+  // Outer navy blue border shape
+  ctx.fillStyle = '#1e3a8a';
+  ctx.beginPath();
+  ctx.moveTo(8, 12);
+  ctx.lineTo(240, 152);
+  ctx.lineTo(96, 152);
+  ctx.lineTo(244, 304);
+  ctx.lineTo(8, 304);
+  ctx.closePath();
+  ctx.fill();
+
+  // Inner crimson cloth
+  ctx.fillStyle = '#b91c1c';
+  ctx.beginPath();
+  ctx.moveTo(18, 26);
+  ctx.lineTo(212, 142);
+  ctx.lineTo(74, 142);
+  ctx.lineTo(218, 292);
+  ctx.lineTo(18, 292);
+  ctx.closePath();
+  ctx.fill();
+
+  // White Moon (upper triangle) & Sun (lower triangle)
+  ctx.fillStyle = '#f8fafc';
+  ctx.beginPath();
+  ctx.arc(64, 108, 18, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#b91c1c';
+  ctx.beginPath();
+  ctx.arc(64, 98, 14, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.beginPath();
+  ctx.arc(68, 224, 20, 0, Math.PI * 2);
+  ctx.fill();
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+/**
+ * Striped merchant awning texture for Trading Post (Pasal)
+ */
+export function createStripedAwningTexture(): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return new THREE.CanvasTexture(canvas);
+
+  const stripes = 8;
+  const stripeW = size / stripes;
+  for (let i = 0; i < stripes; i++) {
+    ctx.fillStyle = i % 2 === 0 ? '#b91c1c' : '#fef3c7';
+    ctx.fillRect(i * stripeW, 0, stripeW, size);
+  }
+  ctx.fillStyle = 'rgba(0,0,0,0.12)';
+  ctx.fillRect(0, size - 24, size, 24);
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+

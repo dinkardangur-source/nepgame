@@ -263,10 +263,6 @@ export const Minimap: React.FC<MinimapProps> = ({
           onPointerLeave={handlePointerUp}
           style={{ width: '100%', height: 'auto', display: 'block', cursor: 'crosshair' }}
         />
-        <span className="minimap-compass comp-n">▲ NORTH GLACIER</span>
-        <span className="minimap-compass comp-s">▼ SOUTH TERRACES</span>
-        <span className="minimap-compass comp-w">◄ WEST</span>
-        <span className="minimap-compass comp-e">EAST GATE ►</span>
       </div>
     </div>
   );

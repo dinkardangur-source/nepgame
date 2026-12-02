@@ -9,7 +9,15 @@ import {
   WORLD_RESOURCES,
   RESERVED_PLOTS,
 } from '../game/WorldCoordinates';
-import { InsideKingdomSnapshot, InsideKingdomState, MergeBuildingCategory } from '../game/InsideKingdom3D';
+import {
+  BUILDING_TEMPLATES,
+  InsideKingdomSnapshot,
+  InsideKingdomState,
+  KingdomBuildQueueItem,
+  MergeBuildingCategory,
+  OUTER_BUILD_DURATION_SEC,
+  OuterBuildCategory,
+} from '../game/InsideKingdom3D';
 import type {
   CommandHubTab,
   LiveCastleStatus,
@@ -22,6 +30,7 @@ import {
   saveKingdomProgressToCloud,
 } from '../services/playerAuthService';
 import { offlineSyncService } from '../services/offlineSyncService';
+import { useBatteryPowerSave } from '../hooks/useBatteryPowerSave';
 
 const InsideKingdomView = lazy(() =>
   import('./InsideKingdomView').then((m) => ({ default: m.InsideKingdomView }))
@@ -31,12 +40,6 @@ const StrategicWorldMapModal = lazy(() =>
 );
 const CommandHubDrawer = lazy(() =>
   import('./CommandHubDrawer').then((m) => ({ default: m.CommandHubDrawer }))
-);
-const WorldMapTestMode = lazy(() =>
-  import('./WorldMapTestMode').then((m) => ({ default: m.WorldMapTestMode }))
-);
-const AnimationTestModeModal = lazy(() =>
-  import('./AnimationTestModeModal').then((m) => ({ default: m.AnimationTestModeModal }))
 );
 import {
   ActiveMarch,
@@ -50,6 +53,7 @@ import {
   InfantryGearState,
   KINGDOM_SIM_STORAGE_KEY,
   MAGAR_PROGRESSION_SPECS,
+  MAX_HERO_STARS,
   MAX_INFANTRY_GEAR_RANK,
   PlayerAllianceIdentity,
   PlayerResources,
@@ -65,6 +69,8 @@ import {
   calculateArmyMetrics,
   calculateMarchTiming,
   calculateResourceGatherTiming,
+  createDefaultHeroShards,
+  createDefaultHeroStars,
   createEmptyTroopInventory,
   createInitialInfantryGear,
   createInitialTroopInventory,
@@ -72,11 +78,14 @@ import {
   getCalculatedBonuses,
   getEnemyCastleMaxHp,
   getHeroById,
+  getHeroStarUpgradeCost,
   getInfantryGearUpgradeCost,
   inferStructureKeyFromId,
   loadAllianceIdentity,
   loadBalanceConfig,
   normalizeAllianceTag,
+  normalizeHeroShards,
+  normalizeHeroStars,
   normalizeInfantryGear,
   resetBalanceConfig,
   resolveCastleSiegeCombat,
@@ -120,6 +129,10 @@ interface PersistedSimState {
   infantryGear?: InfantryGearState;
   insideKingdomSnapshot?: InsideKingdomSnapshot;
   commanderXp: number;
+  heroShards?: Record<string, number>;
+  heroStars?: Record<string, number>;
+  trainingSpeedupMinutes?: number;
+  buildingQueue?: KingdomBuildQueueItem[];
 }
 
 const DEFAULT_RESOURCES: PlayerResources = {
@@ -293,6 +306,13 @@ function loadInitialSimState(cfg: GameBalanceConfig, uid: string): PersistedSimS
         infantryGear: normalizeInfantryGear(parsed.infantryGear),
         insideKingdomSnapshot: parsed.insideKingdomSnapshot,
         commanderXp: typeof parsed.commanderXp === 'number' ? parsed.commanderXp : 1450,
+        heroShards: normalizeHeroShards(parsed.heroShards),
+        heroStars: normalizeHeroStars(parsed.heroStars),
+        trainingSpeedupMinutes:
+          typeof parsed.trainingSpeedupMinutes === 'number'
+            ? Math.max(0, Math.floor(parsed.trainingSpeedupMinutes))
+            : 15,
+        buildingQueue: Array.isArray(parsed.buildingQueue) ? parsed.buildingQueue : [],
       };
     }
   } catch {
@@ -315,6 +335,10 @@ function loadInitialSimState(cfg: GameBalanceConfig, uid: string): PersistedSimS
     castleStates: {},
     infantryGear: createInitialInfantryGear(),
     commanderXp: 1450,
+    heroShards: createDefaultHeroShards(),
+    heroStars: createDefaultHeroStars(),
+    trainingSpeedupMinutes: 15,
+    buildingQueue: [],
   };
 }
 
@@ -355,6 +379,18 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
     () => normalizeInfantryGear(initialSim.infantryGear)
   );
   const [commanderXp, setCommanderXp] = useState<number>(initialSim.commanderXp);
+  const [heroShards, setHeroShards] = useState<Record<string, number>>(
+    () => normalizeHeroShards(initialSim.heroShards)
+  );
+  const [heroStars, setHeroStars] = useState<Record<string, number>>(
+    () => normalizeHeroStars(initialSim.heroStars)
+  );
+  const [trainingSpeedupMinutes, setTrainingSpeedupMinutes] = useState<number>(
+    initialSim.trainingSpeedupMinutes ?? 15
+  );
+  const [buildingQueue, setBuildingQueue] = useState<KingdomBuildQueueItem[]>(
+    () => (Array.isArray(initialSim.buildingQueue) ? initialSim.buildingQueue : [])
+  );
 
   const [playerAlliance, setPlayerAlliance] = useState<PlayerAllianceIdentity>(() => loadAllianceIdentity());
 
@@ -380,22 +416,31 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
     return map;
   });
   const [isStrategicWorldMapOpen, setIsStrategicWorldMapOpen] = useState<boolean>(false);
-  const [isStrategicFilterActive, setIsStrategicFilterActive] = useState<boolean>(false);
-  const [isCollisionDebugVisible, setIsCollisionDebugVisible] = useState<boolean>(false);
-  const [isAnimationLabOpen, setIsAnimationLabOpen] = useState<boolean>(false);
   const [worldTimeOfDay, setWorldTimeOfDay] = useState<'day' | 'dusk' | 'night'>('day');
-  const [collisionDebugLayers, setCollisionDebugLayers] = useState<{
-    building: boolean;
-    monster: boolean;
-    resource: boolean;
-  }>({ building: true, monster: true, resource: true });
-  const [isTestModeOpen, setIsTestModeOpen] = useState<boolean>(false);
+  const [powerSaveMode, setPowerSaveMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('erot_power_save_mode_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
 
-  const [cameraInfo, setCameraInfo] = useState<{ x: number; y: number; z: number; zoom: number }>({
+  const [cameraInfo, setCameraInfo] = useState<{
+    x: number;
+    y: number;
+    z: number;
+    zoom: number;
+    yaw?: number;
+    minZoom?: number;
+    maxZoom?: number;
+  }>({
     x: 1600,
     y: 10.0,
     z: 1568,
-    zoom: 0.5016,
+    zoom: 0.27,
+    yaw: Math.PI / 4,
+    minZoom: 0.135,
+    maxZoom: 0.27,
   });
 
   const [selectedEntity, setSelectedEntity] = useState<WorldEntity | null>(null);
@@ -414,8 +459,8 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
   const [landscapeHintDismissed, setLandscapeHintDismissed] = useState<boolean>(false);
 
   const bonuses = useMemo(
-    () => getCalculatedBonuses(research, equippedIds, equipmentBag),
-    [research, equippedIds, equipmentBag]
+    () => getCalculatedBonuses(research, equippedIds, equipmentBag, null, heroStars),
+    [research, equippedIds, equipmentBag, heroStars]
   );
 
   const shrineRuleStatus = useMemo<AllianceShrineRuleStatus>(() => {
@@ -436,11 +481,13 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
     activeMarches,
     trainingQueue,
     hospitalQueue,
+    buildingQueue,
     nodeStates,
     monsterStates,
     castleStates,
     shrineGarrisons,
     infantryGear,
+    heroStars,
   });
   simSnapshotRef.current = {
     balanceConfig,
@@ -452,11 +499,13 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
     activeMarches,
     trainingQueue,
     hospitalQueue,
+    buildingQueue,
     nodeStates,
     monsterStates,
     castleStates,
     shrineGarrisons,
     infantryGear,
+    heroStars,
   };
 
   const getMyCastlePosition = useCallback((): [number, number, number] => {
@@ -481,8 +530,12 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
       monsterStates,
       castleStates,
       infantryGear,
-      insideKingdomSnapshot,
+      ...(insideKingdomSnapshot ? { insideKingdomSnapshot } : {}),
       commanderXp,
+      heroShards,
+      heroStars,
+      trainingSpeedupMinutes,
+      buildingQueue,
     };
   }, [
     resources,
@@ -502,6 +555,10 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
     infantryGear,
     insideKingdomSnapshot,
     commanderXp,
+    heroShards,
+    heroStars,
+    trainingSpeedupMinutes,
+    buildingQueue,
   ]);
 
   const initialHydrationDoneRef = useRef<boolean>(false);
@@ -622,6 +679,14 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
           worldMapRef.current?.restoreInsideKingdomState(parsed.insideKingdomSnapshot);
         }
         if (typeof parsed.commanderXp === 'number') setCommanderXp(parsed.commanderXp);
+        if (parsed.heroShards) setHeroShards(normalizeHeroShards(parsed.heroShards));
+        if (parsed.heroStars) setHeroStars(normalizeHeroStars(parsed.heroStars));
+        if (typeof parsed.trainingSpeedupMinutes === 'number') {
+          setTrainingSpeedupMinutes(Math.max(0, Math.floor(parsed.trainingSpeedupMinutes)));
+        }
+        if (Array.isArray(parsed.buildingQueue)) {
+          setBuildingQueue(parsed.buildingQueue);
+        }
         offlineSyncService.markSyncSucceeded(uid, false);
         initialHydrationDoneRef.current = true;
       })
@@ -809,58 +874,6 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
     }
   }, [showToast]);
 
-  const handleToggleStrategicFilter = useCallback(
-    (enabled: boolean) => {
-      setIsStrategicFilterActive(enabled);
-      worldMapRef.current?.setStrategicFilterMode(enabled);
-      showToast(
-        enabled
-          ? '🎯 3D World Filter ON: Showing ONLY The Congress, Shrines (A/B/C), Alliance Castles & My Castle!'
-          : '🌍 3D World Filter OFF: Showing all Realm Monsters, Resources, Shrines & Castles'
-      );
-    },
-    [showToast]
-  );
-
-  const handleToggleCollisionDebug = useCallback(
-    (enabled?: boolean) => {
-      setIsCollisionDebugVisible((prev) => {
-        const next = typeof enabled === 'boolean' ? enabled : !prev;
-        worldMapRef.current?.setDebugCollisionBoxes(next);
-        showToast(
-          next
-            ? '📦 Collision Debug Wireframes ON (Yellow: Building · Red: Monster · Green: Resource)'
-            : '📦 Collision Debug Wireframes OFF'
-        );
-        return next;
-      });
-    },
-    [showToast]
-  );
-
-  const handleToggleCollisionLayer = useCallback(
-    (layer: 'building' | 'monster' | 'resource') => {
-      setCollisionDebugLayers((prev) => {
-        const nextVal = !prev[layer];
-        worldMapRef.current?.setDebugCollisionLayerVisible(layer, nextVal);
-        return { ...prev, [layer]: nextVal };
-      });
-    },
-    []
-  );
-
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-      if (e.code === 'KeyB' && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        handleToggleCollisionDebug();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleToggleCollisionDebug]);
-
   const handleRelocateCastles = useCallback(() => {
     if (!worldMapRef.current) return;
     if (viewMode === 'kingdom') {
@@ -890,6 +903,49 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
       );
     }
   }, [viewMode, showToast]);
+
+  const handleAutoEnablePowerSaveForLowBattery = useCallback(
+    (batteryPct: number) => {
+      setPowerSaveMode(true);
+      try {
+        localStorage.setItem('erot_power_save_mode_v1', '1');
+      } catch {
+        // Ignore storage errors
+      }
+      worldMapRef.current?.setPowerSaveMode(true);
+      showToast(
+        `🔋 Battery at ${batteryPct}% — Power Save Mode auto-enabled (30 FPS & shadows off).`
+      );
+    },
+    [showToast]
+  );
+
+  const { batteryStatus, notifyManualPowerSaveToggle } = useBatteryPowerSave({
+    powerSaveMode,
+    onAutoEnablePowerSave: handleAutoEnablePowerSaveForLowBattery,
+  });
+
+  const handleTogglePowerSave = useCallback(
+    (nextEnabled?: boolean) => {
+      setPowerSaveMode((prev) => {
+        const next = typeof nextEnabled === 'boolean' ? nextEnabled : !prev;
+        notifyManualPowerSaveToggle(next);
+        try {
+          localStorage.setItem('erot_power_save_mode_v1', next ? '1' : '0');
+        } catch {
+          // Ignore storage errors
+        }
+        worldMapRef.current?.setPowerSaveMode(next);
+        showToast(
+          next
+            ? '🔋 Power Save Mode Enabled: 30 FPS cap & shadows disabled for battery life.'
+            : '⚡ Power Save Disabled: Full 60 FPS & real-time shadows restored.'
+        );
+        return next;
+      });
+    },
+    [notifyManualPowerSaveToggle, showToast]
+  );
 
   const handleSpendResources = useCallback(
     (cost: { wood: number; stone: number; iron: number; food: number }): boolean => {
@@ -1134,6 +1190,25 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
     []
   );
 
+  const handleInnerKingdomPlotActivate = useCallback(
+    (_plotId: string, category: MergeBuildingCategory | 'keep') => {
+      if (category === 'keep') {
+        showToast('🏯 Royal Castle (Durbar) selected — upgrade Keep or inspect citadel power.');
+        return;
+      }
+      if (category === 'academy' || category === 'hospital') {
+        handleOpenCommandHub('troops');
+      } else if (category === 'alliance_hall' || category === 'shrine') {
+        handleOpenCommandHub('shrines');
+      } else if (category === 'treasure_house' || category === 'storage' || category === 'trading_post') {
+        handleOpenCommandHub('resources');
+      } else if (category === 'watch_tower' || category === 'wall_gate' || category === 'tower') {
+        handleOpenCommandHub('barracks');
+      }
+    },
+    [handleOpenCommandHub, showToast]
+  );
+
   const handleDispatchNepaleseMarch = useCallback(
     (
       target: WorldEntity,
@@ -1187,7 +1262,7 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
       }
 
       const myCastlePos = getMyCastlePosition();
-      const marchBonuses = getCalculatedBonuses(research, equippedIds, equipmentBag, selectedHero);
+      const marchBonuses = getCalculatedBonuses(research, equippedIds, equipmentBag, selectedHero, heroStars);
       const metrics = calculateArmyMetrics(cleanStacks, balanceConfig, marchBonuses, selectedHero, infantryGear);
       const timing = calculateMarchTiming(
         myCastlePos,
@@ -1257,6 +1332,7 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
           lastTickAt: now,
         };
         setActiveMarches((prev) => [...prev, march]);
+        worldMapRef.current?.insideKingdom3D?.dispatchTrainedTroops(8, metrics.totalCount);
         showToast(
           `⛏️ ${heroLabel}${metrics.totalCount.toLocaleString()} troops marching to ${target.name} (${timing.distanceTiles} tiles · ${timing.formulaMinutes}m)`
         );
@@ -1296,6 +1372,7 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
           lastTickAt: now,
         };
         setActiveMarches((prev) => [...prev, march]);
+        worldMapRef.current?.insideKingdom3D?.dispatchTrainedTroops(8, metrics.totalCount);
         showToast(
           `🔥 ${heroLabel}${metrics.totalCount.toLocaleString()} troops (${metrics.totalPower.toLocaleString()} PWR) marching to besiege ${target.name}!`
         );
@@ -1383,6 +1460,7 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
             lastTickAt: now,
           };
           setActiveMarches((prev) => [...prev, march]);
+          worldMapRef.current?.insideKingdom3D?.dispatchTrainedTroops(8, metrics.totalCount);
           showToast(
             isRally
               ? `🚩 Alliance Rally (${(alliedOrigins?.length || 0) + 1} columns) marching on ${target.name}!`
@@ -1553,6 +1631,7 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
         completesAt: now + durationMs,
       };
       setTrainingQueue((prev) => [...prev, item]);
+      worldMapRef.current?.dispatchTrainedTroopsFromGate(8, count);
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
         offlineSyncService.queueOfflineActionLabel(uid, `Trained ${count} ${balanceConfig.troops[classId].name}`);
       }
@@ -1575,6 +1654,7 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
       setTroopInventory((prev) =>
         mergeStacksIntoInventory(prev, [{ classId: target.classId, level: target.level, count: target.count }])
       );
+      worldMapRef.current?.dispatchTrainedTroopsFromGate(8, target.count);
       showToast(
         `⚡ Instant muster complete: +${target.count.toLocaleString()} ${balanceConfig.troops[target.classId].name} Lv.${target.level}!`
       );
@@ -2152,6 +2232,179 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
   }, [showToast]);
 
   // ============================================================================
+  // TIMED OUTER CONSTRUCTION QUEUE, HERO SHARD PROMOTION & TRAINING SPEEDUPS
+  // ============================================================================
+  const handlePromoteHeroStar = useCallback(
+    (heroId: string) => {
+      const hero = getHeroById(heroId);
+      if (!hero) return;
+      const curStar = Math.max(1, Math.min(MAX_HERO_STARS, heroStars[heroId] ?? 1));
+      const cost = getHeroStarUpgradeCost(curStar);
+      if (cost === null) {
+        showToast(`⭐ ${hero.name} is already at MAX Rank ★5!`);
+        return;
+      }
+      const owned = heroShards[heroId] ?? 0;
+      if (owned < cost) {
+        showToast(`⚠️ Need ${cost} Shards to promote ${hero.name} to ★${curStar + 1} (Own ${owned}).`);
+        return;
+      }
+      setHeroShards((prev) => ({ ...prev, [heroId]: Math.max(0, (prev[heroId] ?? 0) - cost) }));
+      setHeroStars((prev) => ({ ...prev, [heroId]: curStar + 1 }));
+      showToast(`⭐ ${hero.name} promoted to ★${curStar + 1}! Army power surged!`);
+    },
+    [heroShards, heroStars, showToast]
+  );
+
+  const handleApplyTrainingSpeedup = useCallback(
+    (queueId: string, minutes: number) => {
+      if (minutes <= 0 || trainingSpeedupMinutes < minutes) {
+        showToast(`⚠️ Need ${minutes}m Chrono Training Speedup.`);
+        return;
+      }
+      const exists = trainingQueue.some((t) => t.id === queueId);
+      if (!exists) return;
+      setTrainingSpeedupMinutes((prev) => Math.max(0, prev - minutes));
+      setTrainingQueue((prev) =>
+        prev.map((item) =>
+          item.id === queueId
+            ? { ...item, completesAt: item.completesAt - minutes * 60_000 }
+            : item
+        )
+      );
+      showToast(`⏳ Applied -${minutes}m Chrono Speedup to Barracks queue!`);
+    },
+    [showToast, trainingQueue, trainingSpeedupMinutes]
+  );
+
+  const handleQueueInsideBuilding = useCallback(
+    (category: OuterBuildCategory, preferredPlotId?: string): boolean => {
+      if (!kingdomState) return false;
+      const reservedIds = new Set(buildingQueue.map((q) => q.plotId));
+      const eligiblePlots = kingdomState.plots.filter(
+        (p) =>
+          p.zone === 'outer_south' &&
+          !p.locked &&
+          p.building === null &&
+          !reservedIds.has(p.plotId)
+      );
+
+      if (eligiblePlots.length === 0) {
+        showToast('All 20 outer slots are built or queued. Merge or clear a plot first.');
+        return false;
+      }
+
+      const targetPlot =
+        (preferredPlotId && eligiblePlots.find((p) => p.plotId === preferredPlotId)) ||
+        eligiblePlots[0];
+
+      const tpl = BUILDING_TEMPLATES[category];
+      const cost = { ...tpl.baseCost };
+      if (!handleSpendResources(cost)) {
+        showToast(`Insufficient resources to queue ${tpl.baseName}.`);
+        return false;
+      }
+
+      const now = Date.now();
+      const durationSec = OUTER_BUILD_DURATION_SEC[category];
+      const durationMs = durationSec * 1000;
+      const isImmediateActive = buildingQueue.length === 0;
+      const job: KingdomBuildQueueItem = {
+        id: `build-${now}-${Math.random().toString(36).slice(2, 7)}`,
+        plotId: targetPlot.plotId,
+        slotIndex: targetPlot.slotIndex,
+        category,
+        cost,
+        durationMs,
+        startedAt: isImmediateActive ? now : null,
+        completesAt: isImmediateActive ? now + durationMs : null,
+      };
+
+      setBuildingQueue((prev) => [...prev, job]);
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        offlineSyncService.queueOfflineActionLabel(uid, `Queued ${tpl.baseName}`);
+      }
+      showToast(
+        isImmediateActive
+          ? `Building ${tpl.baseName} on Slot #${targetPlot.slotIndex - 7} (${durationSec}s)`
+          : `Queued ${tpl.baseName} on Slot #${targetPlot.slotIndex - 7}`
+      );
+      return true;
+    },
+    [buildingQueue, handleSpendResources, kingdomState, showToast, uid]
+  );
+
+  const handleCancelInsideBuild = useCallback(
+    (jobId: string) => {
+      const idx = buildingQueue.findIndex((q) => q.id === jobId);
+      if (idx === -1) return;
+      const job = buildingQueue[idx];
+      const tpl = BUILDING_TEMPLATES[job.category];
+      setResources((prev) => ({
+        ...prev,
+        wood: prev.wood + job.cost.wood,
+        stone: prev.stone + job.cost.stone,
+        iron: prev.iron + job.cost.iron,
+        food: prev.food + job.cost.food,
+      }));
+      const now = Date.now();
+      setBuildingQueue((prev) => {
+        const next = prev.filter((q) => q.id !== jobId);
+        if (next.length > 0 && next[0].startedAt === null) {
+          next[0] = {
+            ...next[0],
+            startedAt: now,
+            completesAt: now + next[0].durationMs,
+          };
+        }
+        return next;
+      });
+      showToast(`Cancelled ${tpl.baseName} construction and refunded resources.`);
+    },
+    [buildingQueue, showToast]
+  );
+
+  const handleSpeedUpInsideBuild = useCallback(
+    (jobId: string) => {
+      const job = buildingQueue.find((q) => q.id === jobId);
+      if (!job || !worldMapRef.current) return;
+      const tpl = BUILDING_TEMPLATES[job.category];
+
+      if (trainingSpeedupMinutes >= 1) {
+        setTrainingSpeedupMinutes((prev) => Math.max(0, prev - 1));
+      } else if (resources.gems >= 5) {
+        setResources((prev) => ({ ...prev, gems: Math.max(0, prev.gems - 5) }));
+      } else {
+        showToast('Need 1m Speedup or 5 Gems to finish construction immediately.');
+        return;
+      }
+
+      worldMapRef.current.constructInsideBuilding(job.category, job.plotId);
+      const now = Date.now();
+      setBuildingQueue((prev) => {
+        const next = prev.filter((q) => q.id !== jobId);
+        if (next.length > 0 && next[0].startedAt === null) {
+          next[0] = {
+            ...next[0],
+            startedAt: now,
+            completesAt: now + next[0].durationMs,
+          };
+        }
+        return next;
+      });
+      showToast(`Completed ${tpl.baseName} on Slot #${job.slotIndex - 7}!`);
+    },
+    [buildingQueue, resources.gems, showToast, trainingSpeedupMinutes]
+  );
+
+  // Sync 3D construction scaffolding and queued plot rings inside Kingdom Courtyard
+  useEffect(() => {
+    const activeId = buildingQueue[0]?.plotId ?? null;
+    const queuedIds = buildingQueue.slice(1).map((q) => q.plotId);
+    worldMapRef.current?.syncInsideConstructionPlots(activeId, queuedIds);
+  }, [buildingQueue, kingdomState, viewMode]);
+
+  // ============================================================================
   // MASTER REAL-TIME SIMULATION LOOP (250ms tick)
   // ============================================================================
   const lastArmyHudRef = useRef<{
@@ -2186,6 +2439,7 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
             )
           );
           const totalDone = done.reduce((s, d) => s + d.count, 0);
+          worldMapRef.current?.dispatchTrainedTroopsFromGate(8, totalDone);
           showToast(`⚔️ Training complete: +${totalDone.toLocaleString()} Nepalese troops ready in Barracks!`);
         }
       }
@@ -2281,7 +2535,7 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
                 };
                 const marchHero = getHeroById(march.heroId);
                 const marchBonuses = marchHero
-                  ? getCalculatedBonuses(snap.research, snap.equippedIds, snap.equipmentBag, marchHero)
+                  ? getCalculatedBonuses(snap.research, snap.equippedIds, snap.equipmentBag, marchHero, snap.heroStars)
                   : bn;
                 const battleRes = resolveMonsterCombat(
                   march.stacks,
@@ -2410,7 +2664,7 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
                 };
                 const marchHero = getHeroById(march.heroId);
                 const marchBonuses = marchHero
-                  ? getCalculatedBonuses(snap.research, snap.equippedIds, snap.equipmentBag, marchHero)
+                  ? getCalculatedBonuses(snap.research, snap.equippedIds, snap.equipmentBag, marchHero, snap.heroStars)
                   : bn;
                 const siegeRes = resolveCastleSiegeCombat(
                   march.stacks,
@@ -2773,6 +3027,28 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
       if (nodeChanged) setNodeStates(nextNodes);
       if (monsterChanged) setMonsterStates(nextMonsters);
       if (castleStateChanged) setCastleStates(nextCastles);
+
+      // 6. Complete Active Outer Construction Queue Item
+      if (snap.buildingQueue.length > 0 && worldMapRef.current) {
+        const activeBuild = snap.buildingQueue[0];
+        if (activeBuild.completesAt !== null && now >= activeBuild.completesAt) {
+          worldMapRef.current.constructInsideBuilding(activeBuild.category, activeBuild.plotId);
+          const tpl = BUILDING_TEMPLATES[activeBuild.category];
+          setBuildingQueue((prev) => {
+            if (prev.length === 0 || prev[0].id !== activeBuild.id) return prev;
+            const next = prev.slice(1);
+            if (next.length > 0 && next[0].startedAt === null) {
+              next[0] = {
+                ...next[0],
+                startedAt: now,
+                completesAt: now + next[0].durationMs,
+              };
+            }
+            return next;
+          });
+          showToast(`Built Lv.1 ${tpl.baseName} on Outer Slot #${activeBuild.slotIndex - 7}!`);
+        }
+      }
     }, 250);
 
     return () => window.clearInterval(timer);
@@ -2787,6 +3063,7 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
     onEnemyCastleDefeated: handleEnemyCastleDefeated,
     onBulletNotify: handlePushBullet,
     onEnterKingdom: handleEnterKingdom,
+    onInnerKingdomPlotActivate: handleInnerKingdomPlotActivate,
   });
   worldMapCallbacksRef.current = {
     onAddCombatFloater: handleAddCombatFloater,
@@ -2797,6 +3074,7 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
     onEnemyCastleDefeated: handleEnemyCastleDefeated,
     onBulletNotify: handlePushBullet,
     onEnterKingdom: handleEnterKingdom,
+    onInnerKingdomPlotActivate: handleInnerKingdomPlotActivate,
   };
 
   // Initialize Three.js WorldMap after first paint so boot splash renders instantaneously
@@ -2824,7 +3102,15 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
     let wmInstance: WorldMap | null = null;
     let lastCamPushMs = 0;
     let camTrailingTimer: number | null = null;
-    let latestCamInfo: { x: number; y: number; z: number; zoom: number } | null = null;
+    let latestCamInfo: {
+      x: number;
+      y: number;
+      z: number;
+      zoom: number;
+      yaw?: number;
+      minZoom?: number;
+      maxZoom?: number;
+    } | null = null;
 
     const rafId = window.requestAnimationFrame(() => {
       if (cancelled) return;
@@ -2874,6 +3160,9 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
         onEnterKingdom: () => {
           worldMapCallbacksRef.current.onEnterKingdom();
         },
+        onInnerKingdomPlotActivate: (plotId, category) => {
+          worldMapCallbacksRef.current.onInnerKingdomPlotActivate(plotId, category);
+        },
         onInsideKingdomStateChange: (state) => {
           setKingdomState(state);
           setInsideKingdomSnapshot({
@@ -2921,6 +3210,7 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
           });
         },
         initialSceneMode: initialViewMode,
+        initialPowerSaveMode: powerSaveMode,
         onSceneReady: () => {
           dismissBootSplash();
         },
@@ -3046,12 +3336,17 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
               }
               return count;
             }}
-            onConstructBuilding={(cat: MergeBuildingCategory, prefPlotId?: string) => {
-              const built = Boolean(worldMapRef.current?.constructInsideBuilding(cat, prefPlotId));
-              if (built && typeof navigator !== 'undefined' && !navigator.onLine) {
-                offlineSyncService.queueOfflineActionLabel(uid, `Built ${cat}`);
+            onQueueBuilding={handleQueueInsideBuilding}
+            onCancelBuild={handleCancelInsideBuild}
+            onSpeedUpBuild={handleSpeedUpInsideBuild}
+            buildingQueue={buildingQueue}
+            trainingSpeedupMinutes={trainingSpeedupMinutes}
+            onDemolishOuterPlot={(plotId: string) => {
+              const cleared = worldMapRef.current?.demolishInsideOuterPlot(plotId) || false;
+              if (cleared && typeof navigator !== 'undefined' && !navigator.onLine) {
+                offlineSyncService.queueOfflineActionLabel(uid, 'Cleared Outer Plot');
               }
-              return built;
+              return cleared;
             }}
             onUpgradeKeep={() => {
               const upgraded = worldMapRef.current?.upgradeInsideImperialKeep() || false;
@@ -3060,6 +3355,11 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
               }
               return upgraded;
             }}
+            onDispatchTrainedTroops={(slotIndex, count) => {
+              worldMapRef.current?.dispatchTrainedTroopsFromGate(slotIndex, count);
+            }}
+            onOpenBarracksHub={() => handleOpenCommandHub('barracks')}
+            onOpenLinkedHub={(tab) => handleOpenCommandHub(tab)}
             onShowToast={showToast}
             onReturnToWorld={handleReturnToWorld}
           />
@@ -3075,8 +3375,6 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
             castles={castles}
             conqueredPlots={conqueredPlots}
             cameraInfo={cameraInfo}
-            isStrategicFilterActive={isStrategicFilterActive}
-            onToggleStrategicFilter={handleToggleStrategicFilter}
             onRelocateCastles={handleRelocateCastles}
             onPanToLocation={(x, z, label) => {
               if (viewMode === 'kingdom') {
@@ -3115,19 +3413,15 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
           worldMapRef.current?.zoomOutTo100();
           showToast('🔍 Zoom Out 100: Full Himalayan Realm Strategic Overview');
         }}
-        onResetHome={() => {
-          if (viewMode === 'kingdom') {
-            worldMapRef.current?.focusInsideKingdom();
-          } else {
-            worldMapRef.current?.resetCamera();
-          }
+        onResetHome={handleToggleViewMode}
+        onResetNorth={() => {
+          worldMapRef.current?.resetNorth();
+          showToast('🧭 Compass reset to North');
         }}
         onSetZoom={(z) => worldMapRef.current?.setZoom(z)}
         viewMode={viewMode}
         onToggleViewMode={handleToggleViewMode}
         castles={castles}
-        isStrategicFilterActive={isStrategicFilterActive}
-        onToggleStrategicFilter={handleToggleStrategicFilter}
         onOpenStrategicWorldMap={() => setIsStrategicWorldMapOpen(true)}
         onRelocateCastles={handleRelocateCastles}
         selectedEntity={selectedEntity}
@@ -3172,12 +3466,6 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
         shrineGarrisons={shrineGarrisons}
         onRelinquishStructure={handleRelinquishStructure}
         infantryGear={infantryGear}
-        isCollisionDebugVisible={isCollisionDebugVisible}
-        collisionDebugLayers={collisionDebugLayers}
-        onToggleCollisionDebug={handleToggleCollisionDebug}
-        onToggleCollisionLayer={handleToggleCollisionLayer}
-        onOpenTestMode={() => setIsTestModeOpen(true)}
-        onOpenAnimationLab={() => setIsAnimationLabOpen(true)}
         timeOfDay={worldTimeOfDay}
         onCycleTimeOfDay={() => {
           const next = worldMapRef.current?.cycleTimeOfDay() ?? (worldTimeOfDay === 'day' ? 'dusk' : worldTimeOfDay === 'dusk' ? 'night' : 'day');
@@ -3186,6 +3474,9 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
         }}
         commanderNameOverride={commanderUsername ? commanderUsername.toUpperCase() : undefined}
         syncUid={uid}
+        powerSaveMode={powerSaveMode}
+        onTogglePowerSave={handleTogglePowerSave}
+        batteryStatus={batteryStatus}
       />
 
       {/* 3B. Unified 8-Panel Kingdom Command Hub Drawer */}
@@ -3242,22 +3533,13 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
             onRelinquishStructure={handleRelinquishStructure}
             infantryGear={infantryGear}
             onUpgradeInfantryGear={handleUpgradeInfantryGear}
+            heroShards={heroShards}
+            heroStars={heroStars}
+            trainingSpeedupMinutes={trainingSpeedupMinutes}
+            onPromoteHeroStar={handlePromoteHeroStar}
+            onApplyTrainingSpeedup={handleApplyTrainingSpeedup}
             onShowToast={showToast}
           />
-        </Suspense>
-      )}
-
-      {/* 3C. Isolated World Map Test Mode (Grid, Dimensions, Spacing & 13 Acceptance Tests) */}
-      {isTestModeOpen && (
-        <Suspense fallback={null}>
-          <WorldMapTestMode isOpen={isTestModeOpen} onClose={() => setIsTestModeOpen(false)} />
-        </Suspense>
-      )}
-
-      {/* 3D. Interactive 3D Animation & VFX Test Lab (Section 13) */}
-      {isAnimationLabOpen && (
-        <Suspense fallback={null}>
-          <AnimationTestModeModal onClose={() => setIsAnimationLabOpen(false)} />
         </Suspense>
       )}
 

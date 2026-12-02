@@ -48,20 +48,28 @@ import { getHeroPortraitUrl } from '../game/HeroPortraits';
 import { SimCountdownText } from '../game/simClockStore';
 import { AndroidApkModal } from './AndroidApkModal';
 import { OfflineReconnectBanner, SyncStatusButton } from './SyncStatusIndicator';
+import type { BatteryPowerStatus } from '../hooks/useBatteryPowerSave';
 
 interface MapNavigationUIProps {
-  cameraInfo: { x: number; y: number; z: number; zoom: number };
+  cameraInfo: {
+    x: number;
+    y: number;
+    z: number;
+    zoom: number;
+    yaw?: number;
+    minZoom?: number;
+    maxZoom?: number;
+  };
   onPanTo: (x: number, z: number) => void;
   onZoomIn: () => void;
   onZoomOut: () => void;
   onZoomOut100: () => void;
   onResetHome: () => void;
+  onResetNorth?: () => void;
   onSetZoom: (zoom: number) => void;
   viewMode: 'world' | 'kingdom';
   onToggleViewMode: () => void;
   castles: CastleSpawnData[];
-  isStrategicFilterActive: boolean;
-  onToggleStrategicFilter: (enabled: boolean) => void;
   onOpenStrategicWorldMap: () => void;
   onRelocateCastles: () => void;
   selectedEntity: WorldEntity | null;
@@ -107,16 +115,13 @@ interface MapNavigationUIProps {
   infantryGear?: InfantryGearState;
   onRecallMarch?: (marchId: string) => void;
   onSelectWorldTarget?: (entityId: string, x: number, z: number) => void;
-  isCollisionDebugVisible?: boolean;
-  collisionDebugLayers?: { building: boolean; monster: boolean; resource: boolean };
-  onToggleCollisionDebug?: (enabled?: boolean) => void;
-  onToggleCollisionLayer?: (layer: 'building' | 'monster' | 'resource') => void;
-  onOpenTestMode?: () => void;
-  onOpenAnimationLab?: () => void;
   timeOfDay?: 'day' | 'dusk' | 'night';
   onCycleTimeOfDay?: () => void;
   commanderNameOverride?: string;
   syncUid?: string | null;
+  powerSaveMode?: boolean;
+  onTogglePowerSave?: (enabled?: boolean) => void;
+  batteryStatus?: BatteryPowerStatus;
 }
 
 interface BookmarkPin {
@@ -170,12 +175,11 @@ export const MapNavigationUI: React.FC<MapNavigationUIProps> = ({
   onZoomOut,
   onZoomOut100,
   onResetHome,
+  onResetNorth,
   onSetZoom,
   viewMode,
   onToggleViewMode,
   castles,
-  isStrategicFilterActive,
-  onToggleStrategicFilter,
   onOpenStrategicWorldMap,
   onRelocateCastles,
   selectedEntity,
@@ -208,16 +212,13 @@ export const MapNavigationUI: React.FC<MapNavigationUIProps> = ({
   infantryGear,
   onRecallMarch,
   onSelectWorldTarget,
-  isCollisionDebugVisible,
-  collisionDebugLayers,
-  onToggleCollisionDebug,
-  onToggleCollisionLayer,
-  onOpenTestMode,
-  onOpenAnimationLab,
   timeOfDay = 'day',
   onCycleTimeOfDay,
   commanderNameOverride,
   syncUid = null,
+  powerSaveMode = false,
+  onTogglePowerSave,
+  batteryStatus,
 }) => {
   const minimapCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const isMinimapDraggingRef = useRef<boolean>(false);
@@ -396,6 +397,13 @@ export const MapNavigationUI: React.FC<MapNavigationUIProps> = ({
   useEffect(() => {
     setOpenShareKey(null);
   }, [selectedEntity?.id]);
+
+  useEffect(() => {
+    if (viewMode === 'kingdom') {
+      setIsSearchOpen(false);
+      setIsChatOpen(false);
+    }
+  }, [viewMode]);
 
   // Profile, Alliance HQ & Quest Board Modal State
   const [isProfileOpen, setIsProfileOpen] = useState(false);
@@ -1247,54 +1255,52 @@ export const MapNavigationUI: React.FC<MapNavigationUIProps> = ({
       }
     }
 
-    // 6. Monsters & 7. Resources (Hidden when 3D Strategic Filter is active)
-    if (!isStrategicFilterActive) {
-      for (const m of WORLD_MONSTERS) {
-        if (m.isDefeated) continue;
-        const { mx, my } = WorldCoordinates.worldToMinimap(m.position[0], m.position[2], size, size);
-        ctx.fillStyle = m.subtype === 'boss' ? '#dc2626' : '#ef4444';
-        ctx.beginPath();
-        ctx.moveTo(mx, my - 2.2);
-        ctx.lineTo(mx + 2.2, my);
-        ctx.lineTo(mx, my + 2.2);
-        ctx.lineTo(mx - 2.2, my);
-        ctx.closePath();
-        ctx.fill();
-      }
+    // 6. Monsters & 7. Resources
+    for (const m of WORLD_MONSTERS) {
+      if (m.isDefeated) continue;
+      const { mx, my } = WorldCoordinates.worldToMinimap(m.position[0], m.position[2], size, size);
+      ctx.fillStyle = m.subtype === 'boss' ? '#dc2626' : '#ef4444';
+      ctx.beginPath();
+      ctx.moveTo(mx, my - 2.2);
+      ctx.lineTo(mx + 2.2, my);
+      ctx.lineTo(mx, my + 2.2);
+      ctx.lineTo(mx - 2.2, my);
+      ctx.closePath();
+      ctx.fill();
+    }
 
-      for (const r of WORLD_RESOURCES) {
-        const { mx, my } = WorldCoordinates.worldToMinimap(r.position[0], r.position[2], size, size);
-        if (r.subtype === 'gold') {
-          ctx.fillStyle = '#fde047';
-          ctx.beginPath();
-          ctx.arc(mx, my, 1.8, 0, Math.PI * 2);
-          ctx.fill();
-        } else if (r.subtype === 'wood') {
-          ctx.fillStyle = '#22c55e';
-          ctx.beginPath();
-          ctx.arc(mx, my, 1.2, 0, Math.PI * 2);
-          ctx.fill();
-        } else if (r.subtype === 'farm') {
-          ctx.fillStyle = '#eab308';
-          ctx.beginPath();
-          ctx.arc(mx, my, 1.2, 0, Math.PI * 2);
-          ctx.fill();
-        } else if (r.subtype === 'stone') {
-          ctx.fillStyle = '#a1a1aa';
-          ctx.beginPath();
-          ctx.arc(mx, my, 1.2, 0, Math.PI * 2);
-          ctx.fill();
-        } else if (r.subtype === 'crystal') {
-          ctx.fillStyle = '#22d3ee';
-          ctx.beginPath();
-          ctx.arc(mx, my, 1.6, 0, Math.PI * 2);
-          ctx.fill();
-        } else {
-          ctx.fillStyle = '#38bdf8';
-          ctx.beginPath();
-          ctx.arc(mx, my, 1.2, 0, Math.PI * 2);
-          ctx.fill();
-        }
+    for (const r of WORLD_RESOURCES) {
+      const { mx, my } = WorldCoordinates.worldToMinimap(r.position[0], r.position[2], size, size);
+      if (r.subtype === 'gold') {
+        ctx.fillStyle = '#fde047';
+        ctx.beginPath();
+        ctx.arc(mx, my, 1.8, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (r.subtype === 'wood') {
+        ctx.fillStyle = '#22c55e';
+        ctx.beginPath();
+        ctx.arc(mx, my, 1.2, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (r.subtype === 'farm') {
+        ctx.fillStyle = '#eab308';
+        ctx.beginPath();
+        ctx.arc(mx, my, 1.2, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (r.subtype === 'stone') {
+        ctx.fillStyle = '#a1a1aa';
+        ctx.beginPath();
+        ctx.arc(mx, my, 1.2, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (r.subtype === 'crystal') {
+        ctx.fillStyle = '#22d3ee';
+        ctx.beginPath();
+        ctx.arc(mx, my, 1.6, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = '#38bdf8';
+        ctx.beginPath();
+        ctx.arc(mx, my, 1.2, 0, Math.PI * 2);
+        ctx.fill();
       }
     }
 
@@ -1321,7 +1327,7 @@ export const MapNavigationUI: React.FC<MapNavigationUIProps> = ({
 
     ctx.fillStyle = '#fef08a';
     ctx.fillRect(camCenter.mx - 1.5, camCenter.my - 1.5, 3, 3);
-  }, [cameraInfo, armyPos, castles, conqueredPlots, isStrategicFilterActive]);
+  }, [cameraInfo, armyPos, castles, conqueredPlots]);
 
   const panMinimapFromClient = (clientX: number, clientY: number) => {
     const canvas = minimapCanvasRef.current;
@@ -1499,9 +1505,16 @@ export const MapNavigationUI: React.FC<MapNavigationUIProps> = ({
   );
   const latestChatMessage =
     channelChatMessages[channelChatMessages.length - 1] || chatMessages[chatMessages.length - 1];
+  const activeMinZoom = cameraInfo.minZoom ?? (viewMode === 'kingdom' ? 0.24 : 0.135);
+  const activeMaxZoom = cameraInfo.maxZoom ?? (viewMode === 'kingdom' ? 3.2 : 0.27);
   const zoomOutScore = Math.min(
     100,
-    Math.max(0, Math.round(((3.2 - cameraInfo.zoom) / (3.2 - 0.023)) * 100))
+    Math.max(
+      0,
+      Math.round(
+        ((activeMaxZoom - cameraInfo.zoom) / Math.max(0.01, activeMaxZoom - activeMinZoom)) * 100
+      )
+    )
   );
 
   const activeTooltipMarch = useMemo(
@@ -2581,7 +2594,7 @@ export const MapNavigationUI: React.FC<MapNavigationUIProps> = ({
           </div>
         </div>
 
-        {/* Row 2: Compact Camera & Realm Toolbar Directly Below Resources */}
+        {/* Row 2: Compact Camera, Compass & Realm Toolbar Directly Below Resources */}
         <div
           className="hud-camera-toolbar"
           style={{
@@ -2592,13 +2605,73 @@ export const MapNavigationUI: React.FC<MapNavigationUIProps> = ({
             justifyContent: 'flex-end',
           }}
         >
+          {(() => {
+            const defaultYaw = viewMode === 'kingdom' ? -Math.PI / 4 : Math.PI / 4;
+            const currentYaw = cameraInfo.yaw ?? defaultYaw;
+            const northDeg = Math.round(((currentYaw * 180) / Math.PI) * 10) / 10;
+            return (
+              <button
+                type="button"
+                onClick={() => onResetNorth?.()}
+                style={{
+                  width: '32px',
+                  height: '30px',
+                  padding: '2px',
+                  borderRadius: '8px',
+                  background: 'radial-gradient(circle at 50% 40%, #1e293b 0%, #090e1a 100%)',
+                  borderTop: '1px solid #dfba6e',
+                  borderLeft: '1px solid #dfba6e',
+                  borderRight: '1px solid #dfba6e',
+                  borderBottom: '3px solid #92400e',
+                  boxShadow: '0 3px 8px rgba(0,0,0,0.55)',
+                  cursor: 'pointer',
+                  display: 'grid',
+                  placeItems: 'center',
+                  flexShrink: 0,
+                }}
+                title="Compass — Click to reset camera orientation to North"
+                aria-label="Compass — Reset orientation to North"
+              >
+                <svg
+                  width="22"
+                  height="22"
+                  viewBox="0 0 36 36"
+                  style={{
+                    display: 'block',
+                    transform: `rotate(${northDeg}deg)`,
+                    transition: 'transform 0.14s ease-out',
+                  }}
+                >
+                  <circle cx="18" cy="18" r="15.5" fill="none" stroke="rgba(223,186,110,0.45)" strokeWidth="1.2" />
+                  <text
+                    x="18"
+                    y="7.5"
+                    textAnchor="middle"
+                    fontSize="7"
+                    fontWeight="900"
+                    fill="#fef08a"
+                    fontFamily="Barlow Condensed, sans-serif"
+                  >
+                    N
+                  </text>
+                  <polygon points="18,8 21.5,18 18,16.2 14.5,18" fill="#ef4444" stroke="#fca5a5" strokeWidth="0.6" />
+                  <polygon points="18,28 21.5,18 18,19.8 14.5,18" fill="#cbd5e1" stroke="#64748b" strokeWidth="0.6" />
+                  <circle cx="18" cy="18" r="2" fill="#facc15" />
+                </svg>
+              </button>
+            );
+          })()}
+
           <button
             type="button"
             onClick={onResetHome}
             style={{
               padding: '4px 9px',
               borderRadius: '7px',
-              background: 'linear-gradient(180deg, #1e293b, #0f172a)',
+              background:
+                viewMode === 'kingdom'
+                  ? 'linear-gradient(180deg, #92400e, #451a03)'
+                  : 'linear-gradient(180deg, #1e293b, #0f172a)',
               borderTop: '1px solid #dfba6e',
               borderLeft: '1px solid #dfba6e',
               borderRight: '1px solid #dfba6e',
@@ -2609,13 +2682,17 @@ export const MapNavigationUI: React.FC<MapNavigationUIProps> = ({
               cursor: 'pointer',
               display: 'flex',
               alignItems: 'center',
-              gap: '3px',
+              gap: '4px',
               whiteSpace: 'nowrap',
             }}
-            title="Reset Camera to My Castle"
+            title={
+              viewMode === 'world'
+                ? 'Home — Enter Inside Kingdom'
+                : 'Home — Exit Outside to World Map'
+            }
           >
             <span>⌂</span>
-            <span>Home</span>
+            <span>{viewMode === 'world' ? 'Home · In' : 'Home · Out'}</span>
           </button>
 
           <button
@@ -2747,34 +2824,6 @@ export const MapNavigationUI: React.FC<MapNavigationUIProps> = ({
 
           <button
             type="button"
-            onClick={() => onToggleStrategicFilter(!isStrategicFilterActive)}
-            style={{
-              padding: '4px 9px',
-              borderRadius: '7px',
-              background: isStrategicFilterActive
-                ? 'linear-gradient(180deg, #059669, #065f46)'
-                : 'linear-gradient(180deg, #1e293b, #0f172a)',
-              borderTop: isStrategicFilterActive ? '1.5px solid #34d399' : '1px solid #38bdf8',
-              borderLeft: isStrategicFilterActive ? '1.5px solid #34d399' : '1px solid #38bdf8',
-              borderRight: isStrategicFilterActive ? '1.5px solid #34d399' : '1px solid #38bdf8',
-              borderBottom: isStrategicFilterActive ? '3px solid #064e3b' : '3px solid #0f172a',
-              boxShadow: '0 3px 8px rgba(0,0,0,0.45)',
-              color: isStrategicFilterActive ? '#fef08a' : '#bae6fd',
-              font: "700 11px 'Barlow Condensed'",
-              cursor: 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '4px',
-              whiteSpace: 'nowrap',
-            }}
-            title="Filter 3D World Map to show ONLY Shrines, The Congress, Alliance Castles & My Castle"
-          >
-            <span>🎯</span>
-            <span>{isStrategicFilterActive ? '3D Filter: ON' : '3D Filter'}</span>
-          </button>
-
-          <button
-            type="button"
             onClick={onRelocateCastles}
             style={{
               padding: '4px 9px',
@@ -2798,92 +2847,6 @@ export const MapNavigationUI: React.FC<MapNavigationUIProps> = ({
             <span>🎲</span>
             <span>Relocate</span>
           </button>
-
-          {onToggleCollisionDebug && (
-            <button
-              type="button"
-              onClick={() => onToggleCollisionDebug()}
-              style={{
-                padding: '4px 9px',
-                borderRadius: '7px',
-                background: isCollisionDebugVisible
-                  ? 'linear-gradient(180deg, #b45309, #78350f)'
-                  : 'linear-gradient(180deg, #1e293b, #0f172a)',
-                borderTop: isCollisionDebugVisible ? '1.5px solid #facc15' : '1px solid rgba(250, 204, 21, 0.45)',
-                borderLeft: isCollisionDebugVisible ? '1.5px solid #facc15' : '1px solid rgba(250, 204, 21, 0.45)',
-                borderRight: isCollisionDebugVisible ? '1.5px solid #facc15' : '1px solid rgba(250, 204, 21, 0.45)',
-                borderBottom: isCollisionDebugVisible ? '3px solid #451a03' : '3px solid #0f172a',
-                boxShadow: '0 3px 8px rgba(0,0,0,0.45)',
-                color: isCollisionDebugVisible ? '#fef08a' : '#e2e8f0',
-                font: "800 11px 'Barlow Condensed'",
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '4px',
-                whiteSpace: 'nowrap',
-              }}
-              title="Toggle 3D Wireframe Collision Boxes (Shortcut: B) — Yellow: Buildings, Red: Monsters, Green: Resources"
-            >
-              <span>📦</span>
-              <span>{isCollisionDebugVisible ? 'Colliders: ON' : 'Colliders'}</span>
-            </button>
-          )}
-
-          {onOpenTestMode && (
-            <button
-              type="button"
-              onClick={onOpenTestMode}
-              style={{
-                padding: '4px 9px',
-                borderRadius: '7px',
-                background: 'linear-gradient(180deg, #7c3aed, #4c1d95)',
-                borderTop: '1px solid #c4b5fd',
-                borderLeft: '1px solid #c4b5fd',
-                borderRight: '1px solid #c4b5fd',
-                borderBottom: '3px solid #2e1065',
-                boxShadow: '0 3px 8px rgba(0,0,0,0.45)',
-                color: '#f5f3ff',
-                font: "800 11px 'Barlow Condensed'",
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '4px',
-                whiteSpace: 'nowrap',
-              }}
-              title="Launch Dedicated World Map Test Mode (Grid, Footprint & Collision Prototype)"
-            >
-              <span>🧪</span>
-              <span>Test Mode</span>
-            </button>
-          )}
-
-          {onOpenAnimationLab && (
-            <button
-              type="button"
-              onClick={onOpenAnimationLab}
-              style={{
-                padding: '4px 9px',
-                borderRadius: '7px',
-                background: 'linear-gradient(180deg, #0284c7, #0c4a6e)',
-                borderTop: '1px solid #7dd3fc',
-                borderLeft: '1px solid #7dd3fc',
-                borderRight: '1px solid #7dd3fc',
-                borderBottom: '3px solid #082f49',
-                boxShadow: '0 3px 8px rgba(0,0,0,0.45)',
-                color: '#f0f9ff',
-                font: "800 11px 'Barlow Condensed'",
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '4px',
-                whiteSpace: 'nowrap',
-              }}
-              title="Open 3D Animation & VFX Test Lab (Troops, Monsters, Shrines, Citadel & Shaders)"
-            >
-              <span>🎭</span>
-              <span>Anim Lab</span>
-            </button>
-          )}
 
           {onCycleTimeOfDay && (
             <button
@@ -2918,326 +2881,298 @@ export const MapNavigationUI: React.FC<MapNavigationUIProps> = ({
             </button>
           )}
         </div>
-
-        {isCollisionDebugVisible && collisionDebugLayers && onToggleCollisionLayer && (
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '5px',
-              padding: '4px 7px',
-              borderRadius: '7px',
-              background: 'rgba(10, 16, 28, 0.92)',
-              border: '1px solid rgba(250, 204, 21, 0.45)',
-              boxShadow: '0 4px 12px rgba(0,0,0,0.55)',
-            }}
-          >
-            {(
-              [
-                { key: 'building', label: 'Buildings', color: '#facc15' },
-                { key: 'monster', label: 'Monsters', color: '#f43f5e' },
-                { key: 'resource', label: 'Resources', color: '#22c55e' },
-              ] as const
-            ).map((item) => {
-              const active = collisionDebugLayers[item.key];
-              return (
-                <button
-                  key={item.key}
-                  type="button"
-                  onClick={() => onToggleCollisionLayer(item.key)}
-                  style={{
-                    padding: '2px 7px',
-                    borderRadius: '5px',
-                    background: active ? 'rgba(30, 41, 59, 0.95)' : 'rgba(15, 23, 42, 0.6)',
-                    border: `1px solid ${active ? item.color : 'rgba(148, 163, 184, 0.3)'}`,
-                    color: active ? '#f8fafc' : '#64748b',
-                    font: "700 10px 'Barlow Condensed'",
-                    cursor: 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '4px',
-                    opacity: active ? 1 : 0.65,
-                  }}
-                  title={`Toggle ${item.label} wireframe collision boxes`}
-                >
-                  <span
-                    style={{
-                      width: '8px',
-                      height: '8px',
-                      borderRadius: '2px',
-                      border: `2px solid ${item.color}`,
-                      display: 'inline-block',
-                    }}
-                  />
-                  <span>{item.label}</span>
-                </button>
-              );
-            })}
-          </div>
-        )}
       </div>
 
       {/* ============================================================ */}
       {/* 3. BOTTOM-LEFT: 100 KM SEARCH ABOVE LIVE CHAT PREVIEW BAR    */}
+      {/*    (Hidden inside Kingdom view so Harvest/Merge stays clear) */}
       {/* ============================================================ */}
-      <button
-        className="hud-bottom-left-search"
-        type="button"
-        onClick={() => openExclusiveDockPanel('search')}
-        style={{
-          position: 'absolute',
-          bottom: '70px',
-          left: '12px',
-          zIndex: 55,
-          height: '44px',
-          minWidth: '116px',
-          padding: '5px 12px',
-          borderRadius: '10px',
-          background: isSearchOpen
-            ? 'linear-gradient(180deg, #059669 0%, #064e3b 100%)'
-            : 'rgba(10, 16, 28, 0.94)',
-          borderTop: isSearchOpen ? '1.5px solid #34d399' : '1.5px solid rgba(250, 204, 21, 0.6)',
-          borderLeft: isSearchOpen ? '1.5px solid #34d399' : '1.5px solid rgba(250, 204, 21, 0.6)',
-          borderRight: isSearchOpen ? '1.5px solid #34d399' : '1.5px solid rgba(250, 204, 21, 0.6)',
-          borderBottom: isSearchOpen ? '3.5px solid #022c22' : '3.5px solid #78350f',
-          boxShadow: isSearchOpen
-            ? '0 4px 18px rgba(52, 211, 153, 0.4)'
-            : '0 8px 20px rgba(0, 0, 0, 0.78)',
-          color: '#f8fafc',
-          cursor: 'pointer',
-          display: 'flex',
-          alignItems: 'center',
-          gap: '7px',
-          pointerEvents: 'auto',
-          transition: 'all 0.15s ease',
-        }}
-        title="Search Resources & Monsters within 100 km of My Castle"
-      >
-        <div style={{ flexShrink: 0, filter: 'drop-shadow(0 2px 4px rgba(0,0,0,0.65))' }}>
-          {render3DModelIcon('search', 23)}
-        </div>
-        <div className="hud-search-btn-text" style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', lineHeight: 1.05 }}>
-          <span style={{ font: "800 11px 'Barlow Condensed'", color: '#fef08a', letterSpacing: '0.04em' }}>
-            SEARCH
-          </span>
-          <span style={{ font: "700 8.5px 'Barlow Condensed'", color: '#86efac', fontVariantNumeric: 'tabular-nums' }}>
-            100 KM · {searchTargetItems.length}
-          </span>
-        </div>
-      </button>
-
-      <button
-        className="hud-bottom-left-chat"
-        type="button"
-        onClick={() => openExclusiveDockPanel('chat')}
-        style={{
-          position: 'absolute',
-          bottom: '12px',
-          left: '12px',
-          zIndex: 55,
-          maxWidth: '300px',
-          height: '50px',
-          borderRadius: '10px',
-          background: isChatOpen
-            ? 'linear-gradient(180deg, #1e3a8a 0%, #0f172a 100%)'
-            : 'rgba(10, 16, 28, 0.94)',
-          borderTop: isChatOpen ? '1.5px solid #60a5fa' : '1.5px solid rgba(218, 165, 32, 0.5)',
-          borderLeft: isChatOpen ? '1.5px solid #60a5fa' : '1.5px solid rgba(218, 165, 32, 0.5)',
-          borderRight: isChatOpen ? '1.5px solid #60a5fa' : '1.5px solid rgba(218, 165, 32, 0.5)',
-          borderBottom: isChatOpen ? '3.5px solid #172554' : '3.5px solid #451a03',
-          boxShadow: '0 8px 22px rgba(0,0,0,0.75)',
-          padding: '6px 10px',
-          display: 'flex',
-          alignItems: 'center',
-          gap: '8px',
-          cursor: 'pointer',
-          pointerEvents: 'auto',
-          textAlign: 'left',
-        }}
-        title="Open Kingdom & Alliance Chat"
-      >
-        <div style={{ position: 'relative', flexShrink: 0 }}>
-          {render3DModelIcon('chat', 28)}
-          {chatMessages.length > 0 && (
-            <span
-              style={{
-                position: 'absolute',
-                top: '-4px',
-                right: '-4px',
-                minWidth: '15px',
-                height: '15px',
-                padding: '0 3px',
-                borderRadius: '999px',
-                background: '#2563eb',
-                border: '1.5px solid #fef08a',
-                color: '#fff',
-                font: "800 8.5px 'Barlow Condensed'",
-                fontVariantNumeric: 'tabular-nums',
-                display: 'grid',
-                placeItems: 'center',
-              }}
-            >
-              {chatMessages.length}
-            </span>
-          )}
-        </div>
-
-        <div className="hud-chat-preview-text" style={{ minWidth: 0, flex: 1 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
-            <span style={{ font: "800 10.5px 'Barlow Condensed'", color: '#60a5fa', letterSpacing: '0.04em' }}>
-              {chatChannel === 'world' ? 'WORLD CHAT' : 'ALLIANCE'}
-            </span>
-            <span style={{ fontSize: '9px', color: '#64748b' }}>·</span>
-            <span style={{ fontSize: '9px', color: '#94a3b8', fontVariantNumeric: 'tabular-nums' }}>
-              {latestChatMessage?.time || 'Now'}
-            </span>
-          </div>
-          <div
+      {viewMode === 'world' && (
+        <>
+          <button
+            className="hud-bottom-left-search"
+            type="button"
+            onClick={() => openExclusiveDockPanel('search')}
             style={{
-              fontSize: '11px',
-              color: '#e2e8f0',
-              whiteSpace: 'nowrap',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              lineHeight: 1.25,
+              position: 'absolute',
+              bottom: '70px',
+              left: '12px',
+              zIndex: 55,
+              height: '44px',
+              minWidth: '116px',
+              padding: '5px 12px',
+              borderRadius: '10px',
+              background: isSearchOpen
+                ? 'linear-gradient(180deg, #059669 0%, #064e3b 100%)'
+                : 'rgba(10, 16, 28, 0.94)',
+              borderTop: isSearchOpen ? '1.5px solid #34d399' : '1.5px solid rgba(250, 204, 21, 0.6)',
+              borderLeft: isSearchOpen ? '1.5px solid #34d399' : '1.5px solid rgba(250, 204, 21, 0.6)',
+              borderRight: isSearchOpen ? '1.5px solid #34d399' : '1.5px solid rgba(250, 204, 21, 0.6)',
+              borderBottom: isSearchOpen ? '3.5px solid #022c22' : '3.5px solid #78350f',
+              boxShadow: isSearchOpen
+                ? '0 4px 18px rgba(52, 211, 153, 0.4)'
+                : '0 8px 20px rgba(0, 0, 0, 0.78)',
+              color: '#f8fafc',
+              cursor: 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '7px',
+              pointerEvents: 'auto',
+              transition: 'all 0.15s ease',
             }}
+            title="Search Resources & Monsters within 100 km of My Castle"
           >
-            <strong style={{ color: '#fef08a' }}>{latestChatMessage?.sender}:</strong>{' '}
-            {latestChatMessage?.sharedTarget
-              ? `[${latestChatMessage.sharedTarget.name} X:${latestChatMessage.sharedTarget.x} Y:${latestChatMessage.sharedTarget.y}]`
-              : latestChatMessage?.text}
-          </div>
-        </div>
-      </button>
+            <div style={{ flexShrink: 0, filter: 'drop-shadow(0 2px 4px rgba(0,0,0,0.65))' }}>
+              {render3DModelIcon('search', 23)}
+            </div>
+            <div className="hud-search-btn-text" style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', lineHeight: 1.05 }}>
+              <span style={{ font: "800 11px 'Barlow Condensed'", color: '#fef08a', letterSpacing: '0.04em' }}>
+                SEARCH
+              </span>
+              <span style={{ font: "700 8.5px 'Barlow Condensed'", color: '#86efac', fontVariantNumeric: 'tabular-nums' }}>
+                100 KM · {searchTargetItems.length}
+              </span>
+            </div>
+          </button>
+
+          <button
+            className="hud-bottom-left-chat"
+            type="button"
+            onClick={() => openExclusiveDockPanel('chat')}
+            style={{
+              position: 'absolute',
+              bottom: '12px',
+              left: '12px',
+              zIndex: 55,
+              maxWidth: '300px',
+              height: '50px',
+              borderRadius: '10px',
+              background: isChatOpen
+                ? 'linear-gradient(180deg, #1e3a8a 0%, #0f172a 100%)'
+                : 'rgba(10, 16, 28, 0.94)',
+              borderTop: isChatOpen ? '1.5px solid #60a5fa' : '1.5px solid rgba(218, 165, 32, 0.5)',
+              borderLeft: isChatOpen ? '1.5px solid #60a5fa' : '1.5px solid rgba(218, 165, 32, 0.5)',
+              borderRight: isChatOpen ? '1.5px solid #60a5fa' : '1.5px solid rgba(218, 165, 32, 0.5)',
+              borderBottom: isChatOpen ? '3.5px solid #172554' : '3.5px solid #451a03',
+              boxShadow: '0 8px 22px rgba(0,0,0,0.75)',
+              padding: '6px 10px',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '8px',
+              cursor: 'pointer',
+              pointerEvents: 'auto',
+              textAlign: 'left',
+            }}
+            title="Open Kingdom & Alliance Chat"
+          >
+            <div style={{ position: 'relative', flexShrink: 0 }}>
+              {render3DModelIcon('chat', 28)}
+              {chatMessages.length > 0 && (
+                <span
+                  style={{
+                    position: 'absolute',
+                    top: '-4px',
+                    right: '-4px',
+                    minWidth: '15px',
+                    height: '15px',
+                    padding: '0 3px',
+                    borderRadius: '999px',
+                    background: '#2563eb',
+                    border: '1.5px solid #fef08a',
+                    color: '#fff',
+                    font: "800 8.5px 'Barlow Condensed'",
+                    fontVariantNumeric: 'tabular-nums',
+                    display: 'grid',
+                    placeItems: 'center',
+                  }}
+                >
+                  {chatMessages.length}
+                </span>
+              )}
+            </div>
+
+            <div className="hud-chat-preview-text" style={{ minWidth: 0, flex: 1 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+                <span style={{ font: "800 10.5px 'Barlow Condensed'", color: '#60a5fa', letterSpacing: '0.04em' }}>
+                  {chatChannel === 'world' ? 'WORLD CHAT' : 'ALLIANCE'}
+                </span>
+                <span style={{ fontSize: '9px', color: '#64748b' }}>·</span>
+                <span style={{ fontSize: '9px', color: '#94a3b8', fontVariantNumeric: 'tabular-nums' }}>
+                  {latestChatMessage?.time || 'Now'}
+                </span>
+              </div>
+              <div
+                style={{
+                  fontSize: '11px',
+                  color: '#e2e8f0',
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  lineHeight: 1.25,
+                }}
+              >
+                <strong style={{ color: '#fef08a' }}>{latestChatMessage?.sender}:</strong>{' '}
+                {latestChatMessage?.sharedTarget
+                  ? `[${latestChatMessage.sharedTarget.name} X:${latestChatMessage.sharedTarget.x} Y:${latestChatMessage.sharedTarget.y}]`
+                  : latestChatMessage?.text}
+              </div>
+            </div>
+          </button>
+        </>
+      )}
 
       {/* ============================================================ */}
-      {/* 4b. MIDDLE-BOTTOM: CASTLE RANGE COMPASS (KM + BEARING)       */}
+      {/* 4. BOTTOM-CENTER: CASTLE OWNER DISTANCE LOCATOR COMPASS      */}
       {/* ============================================================ */}
-      {(() => {
-        const targetX = selectedEntity ? selectedEntity.position[0] : cameraInfo.x;
-        const targetZ = selectedEntity ? selectedEntity.position[2] : cameraInfo.z;
-        const dx = targetX - myCastleCoords[0];
-        const dz = targetZ - myCastleCoords[1];
+      {viewMode === 'world' && (() => {
+        const myCastle = castles.find((c) => c.isMyCastle) || castles[0] || null;
+        const castleX = myCastle?.position[0] ?? 1600;
+        const castleZ = myCastle?.position[2] ?? 1568;
+        const ownerName = commanderNameOverride || myCastle?.owner || 'LORD DANGOL';
+        const dx = castleX - cameraInfo.x;
+        const dz = castleZ - cameraInfo.z;
         const distWorld = Math.hypot(dx, dz);
-        const worldUnitsPerKm = Math.max(1, balanceConfig.worldUnitsPerTile || 16);
-        const rangeKm = distWorld / worldUnitsPerKm;
-        const bearingDeg = ((Math.atan2(dx, -dz) * 180) / Math.PI + 360) % 360;
-        const cardinals = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'] as const;
-        const cardinal = distWorld < 8 ? 'CASTLE' : cardinals[Math.round(bearingDeg / 45) % 8];
-        const areaLabel = selectedEntity ? selectedEntity.name : 'Castle → View Area';
-        const isAtCastle = Math.hypot(cameraInfo.x - myCastleCoords[0], cameraInfo.z - myCastleCoords[1]) < 14;
+        const distKm = distWorld / 10;
+        const isAtCastle = distWorld < 20;
+        const distanceLabel = isAtCastle
+          ? 'AT CASTLE'
+          : distKm < 10
+            ? `${distKm.toFixed(1)} KM`
+            : `${Math.round(distKm)} KM`;
+
+        const activeYaw = cameraInfo.yaw ?? Math.PI / 4;
+        const screenRight = dx * Math.cos(activeYaw) - dz * Math.sin(activeYaw);
+        const screenUp = -dx * Math.sin(activeYaw) - dz * Math.cos(activeYaw);
+        const arrowDeg = isAtCastle
+          ? 0
+          : Math.round(Math.atan2(screenRight, screenUp) * (180 / Math.PI) * 10) / 10;
 
         return (
           <button
             type="button"
-            className="hud-bottom-compass hud-compass-pressable"
-            onClick={(e) => {
-              triggerTouchVfx(e, 'compass');
-              if (selectedEntity && isAtCastle) {
-                onPanTo(selectedEntity.position[0], selectedEntity.position[2]);
-              } else {
-                onPanTo(myCastleCoords[0], myCastleCoords[1]);
-              }
+            className="hud-bottom-center-compass"
+            onClick={() => {
+              onPanTo(castleX, castleZ);
+              onShowToast?.(
+                `🧭 Located ${ownerName}'s Castle [${Math.round(castleX)}, ${Math.round(castleZ)}]`
+              );
             }}
-            title={
-              selectedEntity
-                ? `Range from My Castle to ${selectedEntity.name}: ${rangeKm.toFixed(1)} km (${cardinal}). Click to return to Castle.`
-                : `Range from My Castle to View Center: ${rangeKm.toFixed(1)} km (${cardinal}). Click to center on My Castle.`
-            }
             style={{
               position: 'absolute',
               bottom: '12px',
               left: '50%',
+              transform: 'translateX(-50%)',
               zIndex: 55,
+              height: '48px',
+              padding: '5px 12px',
+              borderRadius: '10px',
+              background: isAtCastle
+                ? 'linear-gradient(180deg, rgba(6, 78, 59, 0.96) 0%, rgba(10, 16, 28, 0.96) 100%)'
+                : 'rgba(10, 16, 28, 0.95)',
+              borderTop: isAtCastle
+                ? '1.5px solid #34d399'
+                : '1.5px solid rgba(223, 186, 110, 0.72)',
+              borderLeft: isAtCastle
+                ? '1.5px solid #34d399'
+                : '1.5px solid rgba(223, 186, 110, 0.72)',
+              borderRight: isAtCastle
+                ? '1.5px solid #34d399'
+                : '1.5px solid rgba(223, 186, 110, 0.72)',
+              borderBottom: isAtCastle ? '3.5px solid #022c22' : '3.5px solid #78350f',
+              boxShadow: '0 8px 22px rgba(0, 0, 0, 0.78)',
               display: 'flex',
               alignItems: 'center',
               gap: '9px',
-              minHeight: '48px',
-              maxWidth: '240px',
-              padding: '6px 13px 6px 8px',
-              borderRadius: '12px',
-              background: 'rgba(10, 16, 28, 0.94)',
-              borderTop: '1.5px solid rgba(218, 165, 32, 0.65)',
-              borderLeft: '1.5px solid rgba(218, 165, 32, 0.65)',
-              borderRight: '1.5px solid rgba(218, 165, 32, 0.65)',
-              borderBottom: '4px solid #451a03',
-              boxShadow: '0 10px 26px rgba(0, 0, 0, 0.85)',
               cursor: 'pointer',
               pointerEvents: 'auto',
-              touchAction: 'manipulation',
-              textAlign: 'left',
+              whiteSpace: 'nowrap',
             }}
+            title={`Locate ${ownerName}'s Castle (${Math.round(distWorld)}m away at X:${Math.round(castleX)}, Y:${Math.round(castleZ)}) — Click to go to castle owner`}
+            aria-label={`Castle Locator Compass: ${distanceLabel} to ${ownerName}. Click to jump to My Castle.`}
           >
-            {/* Brass Compass Rose Icon with Live Rotating Bearing Needle */}
-            <svg
-              width="36"
-              height="36"
-              viewBox="0 0 40 40"
-              aria-hidden="true"
-              style={{ flexShrink: 0, filter: 'drop-shadow(0 2px 5px rgba(0,0,0,0.75))' }}
+            <div
+              style={{
+                width: '32px',
+                height: '32px',
+                borderRadius: '8px',
+                background: 'radial-gradient(circle at 50% 40%, #1e293b 0%, #090e1a 100%)',
+                border: isAtCastle
+                  ? '1.2px solid #34d399'
+                  : '1.2px solid rgba(250, 204, 21, 0.55)',
+                display: 'grid',
+                placeItems: 'center',
+                flexShrink: 0,
+              }}
             >
-              <defs>
-                <radialGradient id="hudCompassDial" cx="50%" cy="45%" r="55%">
-                  <stop offset="0%" stopColor="#1e293b" />
-                  <stop offset="100%" stopColor="#090d16" />
-                </radialGradient>
-                <linearGradient id="hudCompassBrass" x1="0%" y1="0%" x2="100%" y2="100%">
-                  <stop offset="0%" stopColor="#fef08a" />
-                  <stop offset="50%" stopColor="#d97706" />
-                  <stop offset="100%" stopColor="#78350f" />
-                </linearGradient>
-              </defs>
-              <circle cx="20" cy="20" r="18.2" fill="url(#hudCompassDial)" stroke="url(#hudCompassBrass)" strokeWidth="2.1" />
-              <circle cx="20" cy="20" r="14.2" fill="none" stroke="rgba(250, 204, 21, 0.25)" strokeWidth="0.9" strokeDasharray="2 2" />
-              {/* Cardinal ticks */}
-              <path d="M20 3.2 L20 6.2 M20 33.8 L20 36.8 M3.2 20 L6.2 20 M33.8 20 L36.8 20" stroke="#facc15" strokeWidth="1.4" strokeLinecap="round" />
-              <text x="20" y="9.2" textAnchor="middle" fill="#fef08a" fontSize="5.2" fontWeight="800" fontFamily="Barlow Condensed, sans-serif">N</text>
-              {/* Rotating Magnetic Needle pointing from Castle toward target/view */}
-              <g
+              <svg
+                width="24"
+                height="24"
+                viewBox="0 0 36 36"
                 style={{
-                  transform: `rotate(${Math.round(bearingDeg)}deg)`,
-                  transformOrigin: '20px 20px',
-                  transition: 'transform 0.16s ease-out',
+                  display: 'block',
+                  transform: `rotate(${arrowDeg}deg)`,
+                  transition: 'transform 0.14s ease-out',
                 }}
               >
-                <polygon points="20,6.5 23.2,20 20,18.2 16.8,20" fill="#ef4444" stroke="#fecaca" strokeWidth="0.5" />
-                <polygon points="20,33.5 22.8,20 20,21.8 17.2,20" fill="#94a3b8" stroke="#475569" strokeWidth="0.5" />
-              </g>
-              <circle cx="20" cy="20" r="2.6" fill="#facc15" stroke="#451a03" strokeWidth="0.9" />
-            </svg>
+                <circle
+                  cx="18"
+                  cy="18"
+                  r="15"
+                  fill="none"
+                  stroke={isAtCastle ? 'rgba(52, 211, 153, 0.55)' : 'rgba(223, 186, 110, 0.45)'}
+                  strokeWidth="1.2"
+                  strokeDasharray="2.5 2.5"
+                />
+                <polygon
+                  points="18,4.5 22.5,18.5 18,15.5 13.5,18.5"
+                  fill={isAtCastle ? '#34d399' : '#f59e0b'}
+                  stroke="#fef08a"
+                  strokeWidth="0.8"
+                  strokeLinejoin="round"
+                />
+                <polygon
+                  points="18,30.5 21.5,18.5 18,20.5 14.5,18.5"
+                  fill="#475569"
+                  stroke="#94a3b8"
+                  strokeWidth="0.6"
+                  strokeLinejoin="round"
+                />
+                <circle cx="18" cy="18" r="2.2" fill="#fef08a" />
+              </svg>
+            </div>
 
-            <div style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: '1px' }}>
-              <div
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'flex-start',
+                lineHeight: 1.1,
+                textAlign: 'left',
+              }}
+            >
+              <span
                 style={{
-                  display: 'flex',
-                  alignItems: 'baseline',
-                  gap: '5px',
-                  whiteSpace: 'nowrap',
+                  font: "800 12px 'Barlow Condensed', sans-serif",
+                  color: isAtCastle ? '#6ee7b7' : '#fef08a',
+                  letterSpacing: '0.04em',
                   fontVariantNumeric: 'tabular-nums',
                 }}
               >
-                <span style={{ font: "800 14px 'Barlow Condensed', sans-serif", color: '#fef08a', letterSpacing: '0.03em', lineHeight: 1 }}>
-                  {rangeKm.toFixed(1)} km
-                </span>
-                <span style={{ font: "700 10.5px 'Barlow Condensed', sans-serif", color: '#38bdf8', letterSpacing: '0.05em', lineHeight: 1 }}>
-                  · {cardinal}
-                </span>
-              </div>
-              <div
-                className="hud-compass-area-label"
+                {distanceLabel}
+                {!isAtCastle ? ` · ${Math.round(distWorld)}M` : ''}
+              </span>
+              <span
                 style={{
-                  fontSize: '10px',
-                  fontWeight: 600,
-                  color: selectedEntity ? '#fde68a' : '#94a3b8',
-                  whiteSpace: 'nowrap',
+                  font: "700 9.5px 'Barlow Condensed', sans-serif",
+                  color: '#cbd5e1',
+                  letterSpacing: '0.03em',
+                  maxWidth: '140px',
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
-                  maxWidth: '158px',
-                  lineHeight: 1.2,
                 }}
               >
-                {areaLabel}
-              </div>
+                🏰 {ownerName}
+              </span>
             </div>
           </button>
         );
@@ -4089,7 +4024,7 @@ export const MapNavigationUI: React.FC<MapNavigationUIProps> = ({
       {/* ============================================================ */}
       {/* 7. 100 KM RESOURCE & MONSTER SEARCH PANEL (ABOVE SEARCH BTN) */}
       {/* ============================================================ */}
-      {isSearchOpen && (
+      {viewMode === 'world' && isSearchOpen && (
         <div
           className="hud-floating-drawer hud-search-drawer"
           style={{
@@ -4133,7 +4068,7 @@ export const MapNavigationUI: React.FC<MapNavigationUIProps> = ({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Filter monster or resource (e.g. orc, skeleton, goblin, death knight, drago, lv.5)..."
+              placeholder="Filter monster or resource (e.g. bear, wolf, rabbit, orc, skeleton, goblin, lv.5)..."
               style={{
                 width: '100%',
                 boxSizing: 'border-box',
@@ -4377,7 +4312,7 @@ export const MapNavigationUI: React.FC<MapNavigationUIProps> = ({
       {/* ============================================================ */}
       {/* 8. CHAT POPUP (ANCHORED ABOVE BOTTOM-LEFT SEARCH & CHAT)     */}
       {/* ============================================================ */}
-      {isChatOpen && (
+      {viewMode === 'world' && isChatOpen && (
         <div
           className="hud-floating-drawer hud-chat-drawer"
           style={{
@@ -4996,6 +4931,102 @@ export const MapNavigationUI: React.FC<MapNavigationUIProps> = ({
               <div><b style={{ color: '#fff' }}>Click Target</b>: Auto-Focus + 1x1 Card</div>
             </div>
 
+            {/* Power Save & Mobile Battery Optimization Toggle */}
+            <div style={{ marginTop: '14px', borderTop: '1px solid rgba(255,255,255,0.12)', paddingTop: '12px' }}>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '12px',
+                  background: powerSaveMode ? 'rgba(6, 78, 59, 0.35)' : 'rgba(30, 41, 59, 0.55)',
+                  border: `1px solid ${powerSaveMode ? 'rgba(52, 211, 153, 0.55)' : 'rgba(218, 165, 32, 0.3)'}`,
+                  borderRadius: '10px',
+                  padding: '10px 12px',
+                }}
+              >
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                    <span style={{ font: "800 13.5px 'Barlow Condensed', sans-serif", color: '#fef08a', letterSpacing: '0.03em' }}>
+                      POWER SAVE MODE
+                    </span>
+                    <span
+                      style={{
+                        font: "800 10px 'Barlow Condensed', sans-serif",
+                        padding: '1px 6px',
+                        borderRadius: '4px',
+                        background: powerSaveMode ? 'rgba(16, 185, 129, 0.25)' : 'rgba(148, 163, 184, 0.16)',
+                        color: powerSaveMode ? '#6ee7b7' : '#94a3b8',
+                      }}
+                    >
+                      {powerSaveMode ? '30 FPS · SHADOWS OFF' : '60 FPS · FULL SHADOWS'}
+                    </span>
+                    {batteryStatus?.supported && batteryStatus.levelPct !== null && (
+                      <span
+                        style={{
+                          font: "700 10px 'Barlow Condensed', sans-serif",
+                          padding: '1px 6px',
+                          borderRadius: '4px',
+                          background:
+                            batteryStatus.levelPct < 20 && !batteryStatus.charging
+                              ? 'rgba(245, 158, 11, 0.25)'
+                              : 'rgba(56, 189, 248, 0.16)',
+                          color:
+                            batteryStatus.levelPct < 20 && !batteryStatus.charging
+                              ? '#fde047'
+                              : '#7dd3fc',
+                        }}
+                      >
+                        {batteryStatus.charging
+                          ? `⚡ ${batteryStatus.levelPct}% Charging`
+                          : `🔋 ${batteryStatus.levelPct}%`}
+                      </span>
+                    )}
+                  </div>
+                  <div style={{ fontSize: '11px', color: '#cbd5e1', marginTop: '3px', lineHeight: 1.35 }}>
+                    Caps 3D rendering at 30 FPS, disables heavy real-time shadow maps, and scales down render resolution. Auto-enables below 20% battery.
+                    {batteryStatus?.autoEnabled ? ' (Auto-enabled for low battery)' : ''}
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={powerSaveMode}
+                  aria-label="Toggle Power Save Mode"
+                  onClick={() => onTogglePowerSave?.(!powerSaveMode)}
+                  style={{
+                    position: 'relative',
+                    width: '48px',
+                    height: '26px',
+                    borderRadius: '999px',
+                    flexShrink: 0,
+                    cursor: 'pointer',
+                    border: `1.5px solid ${powerSaveMode ? '#34d399' : '#64748b'}`,
+                    background: powerSaveMode
+                      ? 'linear-gradient(180deg, #10b981, #059669)'
+                      : 'rgba(15, 23, 42, 0.9)',
+                    transition: 'background 0.2s ease, border-color 0.2s ease',
+                    padding: 0,
+                  }}
+                >
+                  <span
+                    style={{
+                      position: 'absolute',
+                      top: '2px',
+                      left: powerSaveMode ? '24px' : '2px',
+                      width: '19px',
+                      height: '19px',
+                      borderRadius: '50%',
+                      background: '#f8fafc',
+                      boxShadow: '0 2px 6px rgba(0,0,0,0.55)',
+                      transition: 'left 0.2s ease',
+                    }}
+                  />
+                </button>
+              </div>
+            </div>
+
             {/* Android App Install & APK Packaging Panel */}
             <div style={{ marginTop: '16px', borderTop: '1px solid rgba(255,255,255,0.12)', paddingTop: '12px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -5327,7 +5358,6 @@ export const MapNavigationUI: React.FC<MapNavigationUIProps> = ({
         hasCongress={allianceTerritoryStats.hasCongress}
         battleReportsCount={battleReportsCount}
         activeMarchesCount={activeMarchesCount}
-        isStrategicFilterActive={isStrategicFilterActive}
         infantryGear={infantryGear}
         onGrantReward={onGrantReward}
         onShowToast={onShowToast}
@@ -5340,8 +5370,6 @@ export const MapNavigationUI: React.FC<MapNavigationUIProps> = ({
             onOpenStrategicWorldMap();
           } else if (action === 'relocate') {
             onRelocateCastles();
-          } else if (action === 'filter_3d') {
-            onToggleStrategicFilter(!isStrategicFilterActive);
           } else if (action === 'open_barracks') {
             onOpenCommandHub('barracks');
           } else if (action === 'open_research') {
@@ -5701,8 +5729,6 @@ export const MapNavigationUI: React.FC<MapNavigationUIProps> = ({
         castles={castles}
         bonuses={bonuses}
         infantryGear={infantryGear}
-        isStrategicFilterActive={isStrategicFilterActive}
-        onToggleStrategicFilter={onToggleStrategicFilter}
         viewMode={viewMode}
         onToggleViewMode={onToggleViewMode}
         onOpenStrategicWorldMap={onOpenStrategicWorldMap}
@@ -5772,14 +5798,6 @@ export const MapNavigationUI: React.FC<MapNavigationUIProps> = ({
         }
         .hud-pressable:active {
           transform: scale(0.91);
-        }
-        .hud-compass-pressable {
-          transform: translateX(-50%);
-          transition: transform 0.14s cubic-bezier(0.34, 1.56, 0.64, 1);
-          touch-action: manipulation;
-        }
-        .hud-compass-pressable:active {
-          transform: translateX(-50%) scale(0.94);
         }
         @keyframes hudGoldRipple {
           0% {
@@ -5874,15 +5892,10 @@ export const MapNavigationUI: React.FC<MapNavigationUIProps> = ({
             width: 52px !important;
             height: 58px !important;
           }
-          .hud-bottom-compass {
-            bottom: 58px !important;
-            min-height: 40px !important;
-            padding: 4px 10px 4px 6px !important;
-            gap: 6px !important;
-          }
-          .hud-bottom-compass svg {
-            width: 28px !important;
-            height: 28px !important;
+          .hud-bottom-center-compass {
+            bottom: 6px !important;
+            height: 42px !important;
+            padding: 4px 10px !important;
           }
           .bottom-1x1-troop-card {
             bottom: 54px !important;
@@ -5899,11 +5912,6 @@ export const MapNavigationUI: React.FC<MapNavigationUIProps> = ({
             max-height: 62dvh;
             overflow-y: auto;
             touch-action: pan-y;
-          }
-        }
-        @media (max-width: 1024px) and (min-height: 501px) {
-          .hud-bottom-compass {
-            bottom: 72px !important;
           }
         }
         @media (max-width: 768px) {
@@ -5977,19 +5985,10 @@ export const MapNavigationUI: React.FC<MapNavigationUIProps> = ({
             width: 46px !important;
             height: 54px !important;
           }
-          .hud-bottom-compass {
-            bottom: 60px !important;
-            min-height: 42px !important;
-            padding: 4px 10px 4px 6px !important;
-            gap: 7px !important;
-            max-width: 196px !important;
-          }
-          .hud-bottom-compass svg {
-            width: 30px !important;
-            height: 30px !important;
-          }
-          .hud-compass-area-label {
-            max-width: 118px !important;
+          .hud-bottom-center-compass {
+            bottom: 66px !important;
+            height: 40px !important;
+            padding: 4px 9px !important;
           }
           .bottom-1x1-troop-card {
             left: 8px !important;

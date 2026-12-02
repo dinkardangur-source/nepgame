@@ -556,7 +556,7 @@ export interface ShrineGarrisonState {
 export interface BattleReport {
   id: string;
   timestamp: number;
-  kind: 'monster' | 'shrine' | 'congress' | 'castle';
+  kind: 'monster' | 'shrine' | 'congress' | 'castle' | 'siege';
   targetId: string;
   targetName: string;
   targetLevel: number;
@@ -570,7 +570,13 @@ export interface BattleReport {
   woundedByClass: Record<TroopClassId, number>;
   lostByClass: Record<TroopClassId, number>;
   survivingByClass: Record<TroopClassId, number>;
-  rewards: Partial<PlayerResources> & { xp?: number; equipmentDrop?: EquipmentItem | null };
+  rewards: Partial<PlayerResources> & {
+    xp?: number;
+    equipmentDrop?: EquipmentItem | null;
+    heroShards?: number;
+    shardHeroName?: string;
+    speedupMinutes?: number;
+  };
   notes: string[];
 }
 
@@ -818,7 +824,8 @@ export function getCalculatedBonuses(
   research: ResearchState,
   equippedIds: string[],
   catalog: EquipmentItem[],
-  hero?: NepaleseHeroConfig | null
+  hero?: NepaleseHeroConfig | null,
+  heroStars?: Record<string, number> | null
 ): CalculatedBonuses {
   let attackBonus = research.martialArts * 0.04;
   let hpBonus = research.fortressMedicine * 0.05;
@@ -844,13 +851,15 @@ export function getCalculatedBonuses(
   }
 
   if (hero) {
-    attackBonus += hero.attackPct;
-    hpBonus += hero.hpPct;
-    loadBonus += hero.loadPct;
-    gatherBonus += hero.gatherPct;
-    marchBonus += hero.marchPct;
-    siegeBonus += hero.siegeDamagePct;
-    classAttackMults[hero.classBonusClass] += hero.classAttackPct;
+    const starRank = Math.max(1, Math.min(5, Math.round(heroStars?.[hero.id] ?? 1)));
+    const starMult = 1 + (starRank - 1) * 0.15;
+    attackBonus += hero.attackPct * starMult;
+    hpBonus += hero.hpPct * starMult;
+    loadBonus += hero.loadPct * starMult;
+    gatherBonus += hero.gatherPct * starMult;
+    marchBonus += hero.marchPct * starMult;
+    siegeBonus += hero.siegeDamagePct * starMult;
+    classAttackMults[hero.classBonusClass] += hero.classAttackPct * starMult;
   }
 
   return {
@@ -1607,3 +1616,69 @@ export function evaluateAllianceShrineRules(
     congressRequirementText,
   };
 }
+
+// ============================================================================
+// Hero Star Shard Progression & Citadel Live Siege Defense Engine
+// ============================================================================
+
+export const MAX_HERO_STARS = 5;
+
+export function createDefaultHeroShards(): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const h of NEPALESE_HEROES) {
+    out[h.id] = 4;
+  }
+  return out;
+}
+
+export function createDefaultHeroStars(): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const h of NEPALESE_HEROES) {
+    out[h.id] = 1;
+  }
+  return out;
+}
+
+export function normalizeHeroShards(raw?: Record<string, number> | null): Record<string, number> {
+  const base = createDefaultHeroShards();
+  if (!raw) return base;
+  for (const h of NEPALESE_HEROES) {
+    if (typeof raw[h.id] === 'number' && Number.isFinite(raw[h.id])) {
+      base[h.id] = Math.max(0, Math.floor(raw[h.id]));
+    }
+  }
+  return base;
+}
+
+export function normalizeHeroStars(raw?: Record<string, number> | null): Record<string, number> {
+  const base = createDefaultHeroStars();
+  if (!raw) return base;
+  for (const h of NEPALESE_HEROES) {
+    if (typeof raw[h.id] === 'number' && Number.isFinite(raw[h.id])) {
+      base[h.id] = Math.max(1, Math.min(MAX_HERO_STARS, Math.round(raw[h.id])));
+    }
+  }
+  return base;
+}
+
+export function getHeroStarUpgradeCost(currentStars: number): number | null {
+  if (currentStars >= MAX_HERO_STARS) return null;
+  switch (currentStars) {
+    case 1:
+      return 10;
+    case 2:
+      return 20;
+    case 3:
+      return 35;
+    case 4:
+      return 55;
+    default:
+      return null;
+  }
+}
+
+export function getHeroStarMultiplier(stars: number): number {
+  const clamped = Math.max(1, Math.min(MAX_HERO_STARS, Math.round(stars || 1)));
+  return 1 + (clamped - 1) * 0.15;
+}
+

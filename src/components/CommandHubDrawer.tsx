@@ -26,9 +26,12 @@ import {
   calculateArmyMetrics,
   createInitialInfantryGear,
   getHeroById,
+  getHeroStarMultiplier,
+  getHeroStarUpgradeCost,
   getInfantryGearUpgradeCost,
   getInfantryTierMultipliers,
   getRecommendedMonsterBand,
+  MAX_HERO_STARS,
   normalizeAllianceTag,
   validateAllianceAlias,
 } from '../game/NepaleseBalanceConfig';
@@ -128,6 +131,11 @@ interface CommandHubDrawerProps {
   onRelinquishStructure: (structureId: string) => void;
   infantryGear?: InfantryGearState;
   onUpgradeInfantryGear?: (level: TroopLevel, slot: InfantryGearSlot) => void;
+  heroShards?: Record<string, number>;
+  heroStars?: Record<string, number>;
+  trainingSpeedupMinutes?: number;
+  onPromoteHeroStar?: (heroId: string) => void;
+  onApplyTrainingSpeedup?: (queueId: string, minutes: number) => void;
   onShowToast?: (msg: string) => void;
 }
 
@@ -213,6 +221,11 @@ export const CommandHubDrawer: React.FC<CommandHubDrawerProps> = ({
   onRelinquishStructure,
   infantryGear,
   onUpgradeInfantryGear,
+  heroShards,
+  heroStars,
+  trainingSpeedupMinutes = 0,
+  onPromoteHeroStar,
+  onApplyTrainingSpeedup,
   onShowToast,
 }) => {
   const [resFilter, setResFilter] = useState<'all' | ResourceKind>('all');
@@ -1209,15 +1222,58 @@ export const CommandHubDrawer: React.FC<CommandHubDrawerProps> = ({
                 {/* Active Training Queue */}
                 {trainingQueue.length > 0 && (
                   <div style={{ borderTop: '1px solid rgba(148,163,184,0.2)', paddingTop: '8px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                    <div style={{ fontSize: '11px', color: '#38bdf8', fontWeight: 700 }}>TRAINING QUEUE</div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px' }}>
+                      <span style={{ fontSize: '11px', color: '#38bdf8', fontWeight: 700 }}>TRAINING QUEUE</span>
+                      <span style={{ fontSize: '11px', color: '#a7f3d0', fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>
+                        Chrono Speedups: {trainingSpeedupMinutes.toLocaleString()}m
+                      </span>
+                    </div>
                     {trainingQueue.map((item) => (
                       <div key={item.id} style={{ background: 'rgba(2,6,23,0.55)', padding: '6px 8px', borderRadius: '6px', fontSize: '11px' }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px' }}>
                           <span>+{item.count.toLocaleString()} {balanceConfig.troops[item.classId].name} Lv.{item.level}</span>
-                          <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                          <div style={{ display: 'flex', gap: '5px', alignItems: 'center', flexWrap: 'wrap' }}>
                             <span style={{ color: '#fef08a', fontVariantNumeric: 'tabular-nums' }}>
                               <SimCountdownText targetMs={item.completesAt} format="duration" />
                             </span>
+                            {onApplyTrainingSpeedup && (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={trainingSpeedupMinutes < 5}
+                                  onClick={() => onApplyTrainingSpeedup(item.id, 5)}
+                                  style={{
+                                    minHeight: '28px',
+                                    padding: '2px 7px',
+                                    borderRadius: '5px',
+                                    background: trainingSpeedupMinutes >= 5 ? '#065f46' : 'rgba(51,65,85,0.45)',
+                                    border: trainingSpeedupMinutes >= 5 ? '1px solid #34d399' : '1px solid rgba(148,163,184,0.2)',
+                                    color: trainingSpeedupMinutes >= 5 ? '#ecfdf5' : '#64748b',
+                                    font: "700 10px 'Barlow Condensed', sans-serif",
+                                    cursor: trainingSpeedupMinutes >= 5 ? 'pointer' : 'not-allowed',
+                                  }}
+                                >
+                                  -5m
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={trainingSpeedupMinutes < 15}
+                                  onClick={() => onApplyTrainingSpeedup(item.id, 15)}
+                                  style={{
+                                    minHeight: '28px',
+                                    padding: '2px 7px',
+                                    borderRadius: '5px',
+                                    background: trainingSpeedupMinutes >= 15 ? '#0e7490' : 'rgba(51,65,85,0.45)',
+                                    border: trainingSpeedupMinutes >= 15 ? '1px solid #22d3ee' : '1px solid rgba(148,163,184,0.2)',
+                                    color: trainingSpeedupMinutes >= 15 ? '#ecfeff' : '#64748b',
+                                    font: "700 10px 'Barlow Condensed', sans-serif",
+                                    cursor: trainingSpeedupMinutes >= 15 ? 'pointer' : 'not-allowed',
+                                  }}
+                                >
+                                  -15m
+                                </button>
+                              </>
+                            )}
                             <button
                               type="button"
                               onClick={() => onInstantFinishTraining(item.id)}
@@ -1358,9 +1414,15 @@ export const CommandHubDrawer: React.FC<CommandHubDrawerProps> = ({
                     Select any available Hero in the Battalion Dispatch panel when targeting a Node, Monster, or Enemy Castle
                   </span>
                 </div>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(230px, 1fr))', gap: '8px' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(238px, 1fr))', gap: '8px' }}>
                   {NEPALESE_HEROES.map((hero) => {
                     const activeMission = activeMarches.find((m) => m.heroId === hero.id);
+                    const starRank = Math.max(1, Math.min(MAX_HERO_STARS, heroStars?.[hero.id] ?? 1));
+                    const starMult = getHeroStarMultiplier(starRank);
+                    const shardCount = heroShards?.[hero.id] ?? 0;
+                    const shardCost = getHeroStarUpgradeCost(starRank);
+                    const canPromote = shardCost !== null && shardCount >= shardCost;
+                    const starGlyphs = '★'.repeat(starRank) + '☆'.repeat(MAX_HERO_STARS - starRank);
                     return (
                       <div
                         key={hero.id}
@@ -1391,12 +1453,40 @@ export const CommandHubDrawer: React.FC<CommandHubDrawerProps> = ({
                               {activeMission ? 'ON MARCH' : 'READY'}
                             </span>
                           </div>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '10.5px', fontVariantNumeric: 'tabular-nums' }}>
+                            <span style={{ color: '#facc15', letterSpacing: '0.06em' }}>{starGlyphs}</span>
+                            <span style={{ color: '#94a3b8' }}>×{starMult.toFixed(2)} Hero Power</span>
+                          </div>
                           <div style={{ fontSize: '10px', color: '#cbd5e1' }}>{hero.title}</div>
                           <div style={{ fontSize: '10px', color: '#fde047', fontVariantNumeric: 'tabular-nums' }}>
-                            +{Math.round(hero.classAttackPct * 100)}% {hero.classBonusClass.toUpperCase()} ATK · +{Math.round(hero.attackPct * 100)}% ATK · +{Math.round(hero.hpPct * 100)}% HP
+                            +{Math.round(hero.classAttackPct * starMult * 100)}% {hero.classBonusClass.toUpperCase()} ATK · +{Math.round(hero.attackPct * starMult * 100)}% ATK · +{Math.round(hero.hpPct * starMult * 100)}% HP
                           </div>
                           <div style={{ fontSize: '10px', color: '#86efac', fontVariantNumeric: 'tabular-nums' }}>
-                            +{Math.round(hero.gatherPct * 100)}% Gather · +{Math.round(hero.loadPct * 100)}% Load · +{Math.round(hero.marchPct * 100)}% March · +{Math.round(hero.siegeDamagePct * 100)}% Siege
+                            +{Math.round(hero.gatherPct * starMult * 100)}% Gather · +{Math.round(hero.loadPct * starMult * 100)}% Load · +{Math.round(hero.marchPct * starMult * 100)}% March · +{Math.round(hero.siegeDamagePct * starMult * 100)}% Siege
+                          </div>
+                          <div style={{ marginTop: '4px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
+                            <span style={{ fontSize: '10px', color: '#d8b4fe', fontVariantNumeric: 'tabular-nums' }}>
+                              {shardCost === null ? 'MAX RANK ★5' : `Shards: ${shardCount} / ${shardCost}`}
+                            </span>
+                            {onPromoteHeroStar && shardCost !== null && (
+                              <button
+                                type="button"
+                                disabled={!canPromote}
+                                onClick={() => onPromoteHeroStar(hero.id)}
+                                style={{
+                                  minHeight: '26px',
+                                  padding: '2px 8px',
+                                  borderRadius: '5px',
+                                  background: canPromote ? 'linear-gradient(180deg, #7e22ce, #581c87)' : 'rgba(51,65,85,0.45)',
+                                  border: canPromote ? '1px solid #d8b4fe' : '1px solid rgba(148,163,184,0.2)',
+                                  color: canPromote ? '#faf5ff' : '#64748b',
+                                  font: "700 10px 'Barlow Condensed', sans-serif",
+                                  cursor: canPromote ? 'pointer' : 'not-allowed',
+                                }}
+                              >
+                                Promote ★{starRank + 1}
+                              </button>
+                            )}
                           </div>
                           {activeMission && (
                             <div style={{ fontSize: '9.5px', color: '#fbbf24' }}>
@@ -2025,9 +2115,11 @@ export const CommandHubDrawer: React.FC<CommandHubDrawerProps> = ({
                         <div style={{ color: '#fbbf24' }}>
                           Wounded (Hospital): Inf {rep.woundedByClass.infantry} · Arc {rep.woundedByClass.archer} · Cav {rep.woundedByClass.cavalry} | Lost: Inf {rep.lostByClass.infantry} · Arc {rep.lostByClass.archer} · Cav {rep.lostByClass.cavalry}
                         </div>
-                        {(rep.victory || (rep.rewards.gold || 0) > 0 || (rep.rewards.xp || 0) > 0) && (
+                        {(rep.victory || (rep.rewards.gold || 0) > 0 || (rep.rewards.xp || 0) > 0 || (rep.rewards.gems || 0) > 0) && (
                           <div style={{ color: '#86efac' }}>
-                            Rewards: Food +{rep.rewards.food || 0} · Wood +{rep.rewards.wood || 0} · Stone +{rep.rewards.stone || 0} · Iron +{rep.rewards.iron || 0} · Crystal +{rep.rewards.crystal || 0} · Gold +{rep.rewards.gold || 0} · XP +{rep.rewards.xp || 0}
+                            Rewards: Food +{rep.rewards.food || 0} · Wood +{rep.rewards.wood || 0} · Stone +{rep.rewards.stone || 0} · Iron +{rep.rewards.iron || 0} · Crystal +{rep.rewards.crystal || 0} · Gold +{rep.rewards.gold || 0} · Gems +{rep.rewards.gems || 0} · XP +{rep.rewards.xp || 0}
+                            {rep.rewards.heroShards ? ` · +${rep.rewards.heroShards} ${rep.rewards.shardHeroName || 'Hero'} Shards` : ''}
+                            {rep.rewards.speedupMinutes ? ` · +${rep.rewards.speedupMinutes}m Training Speedup` : ''}
                             {rep.rewards.equipmentDrop ? ` · Gear Drop: ${rep.rewards.equipmentDrop.name}` : ''}
                           </div>
                         )}

@@ -39,8 +39,6 @@ interface CommanderProfileModalProps {
   castles: CastleSpawnData[];
   bonuses: CalculatedBonuses;
   infantryGear?: InfantryGearState;
-  isStrategicFilterActive: boolean;
-  onToggleStrategicFilter: (enabled: boolean) => void;
   viewMode: 'world' | 'kingdom';
   onToggleViewMode: () => void;
   onOpenStrategicWorldMap: () => void;
@@ -72,8 +70,6 @@ export const CommanderProfileModal: React.FC<CommanderProfileModalProps> = ({
   castles,
   bonuses,
   infantryGear,
-  isStrategicFilterActive,
-  onToggleStrategicFilter,
   viewMode,
   onToggleViewMode,
   onOpenStrategicWorldMap,
@@ -832,11 +828,6 @@ export const CommanderProfileModal: React.FC<CommanderProfileModalProps> = ({
             GAME &amp; VISUAL DISPLAY OPTIONS
           </div>
           {[
-            {
-              label: '3D Strategic Shrine & Castle Map Filter',
-              active: isStrategicFilterActive,
-              toggle: () => onToggleStrategicFilter(!isStrategicFilterActive),
-            },
             {
               label: 'Realm Battlefield Audio Alerts',
               active: soundEnabled,

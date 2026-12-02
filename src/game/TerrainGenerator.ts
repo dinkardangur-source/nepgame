@@ -1621,6 +1621,273 @@ export class TerrainGenerator {
     grassInst.computeBoundingSphere();
 
     this.vegetationGroup.add(grassInst);
+
+    // Hardware-Instanced Autumn Himalayan Maple Trees (Crimson, Scarlet, Burnt Orange, Amber)
+    const mapleTrunkGeo = new THREE.CylinderGeometry(0.28, 0.46, 2.35, 6);
+    mapleTrunkGeo.translate(0, 1.18, 0);
+
+    const mapleCanopyMainGeo = new THREE.DodecahedronGeometry(2.15, 1);
+    mapleCanopyMainGeo.scale(1.18, 0.84, 1.18);
+    mapleCanopyMainGeo.translate(0, 3.35, 0);
+
+    const mapleCanopySideGeo = new THREE.DodecahedronGeometry(1.42, 1);
+    mapleCanopySideGeo.scale(1.12, 0.85, 1.12);
+    mapleCanopySideGeo.translate(1.02, 2.85, 0.62);
+
+    const mapleCanopyTopGeo = new THREE.DodecahedronGeometry(1.38, 1);
+    mapleCanopyTopGeo.scale(1.1, 0.88, 1.1);
+    mapleCanopyTopGeo.translate(-0.72, 4.15, -0.52);
+
+    const mapleFoliageMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.8,
+      metalness: 0.04,
+      flatShading: true,
+    });
+    mapleFoliageMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uTime = this.grassWindUniform;
+      shader.vertexShader = `uniform float uTime;\n${shader.vertexShader}`.replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        float crownFactor = clamp((position.y - 2.0) / 3.2, 0.0, 1.0);
+        #ifdef USE_INSTANCING
+          vec2 mAnchor = instanceMatrix[3].xz;
+        #else
+          vec2 mAnchor = position.xz;
+        #endif
+        float mSway = sin(uTime * 1.45 + mAnchor.x * 0.04 + mAnchor.y * 0.03) * 0.14;
+        transformed.x += mSway * crownFactor;
+        transformed.z += cos(uTime * 1.15 + mAnchor.y * 0.05) * 0.09 * crownFactor;`
+      );
+    };
+
+    const MAX_MAPLES = 380;
+    const mapleTrunkInst = new THREE.InstancedMesh(mapleTrunkGeo, trunkMat, MAX_MAPLES);
+    const mapleMainInst = new THREE.InstancedMesh(mapleCanopyMainGeo, mapleFoliageMat, MAX_MAPLES);
+    const mapleSideInst = new THREE.InstancedMesh(mapleCanopySideGeo, mapleFoliageMat, MAX_MAPLES);
+    const mapleTopInst = new THREE.InstancedMesh(mapleCanopyTopGeo, mapleFoliageMat, MAX_MAPLES);
+
+    mapleTrunkInst.castShadow = true;
+    mapleMainInst.castShadow = true;
+    mapleMainInst.receiveShadow = true;
+    mapleSideInst.castShadow = true;
+    mapleSideInst.receiveShadow = true;
+    mapleTopInst.castShadow = true;
+    mapleTopInst.receiveShadow = true;
+
+    const maplePalette = ['#b91c1c', '#dc2626', '#ea580c', '#d97706', '#f59e0b'];
+    const mapleCol = new THREE.Color();
+    let mapleIdx = 0;
+
+    for (let i = 0; i < 1200 && mapleIdx < MAX_MAPLES; i++) {
+      const mx = 40 + seededRandom() * 3120;
+      const mz = 40 + seededRandom() * 3120;
+
+      let blocked = false;
+      for (const plot of RESERVED_PLOTS) {
+        if (Math.hypot(mx - plot.position[0], mz - plot.position[2]) < plot.radius + 14) {
+          blocked = true;
+          break;
+        }
+      }
+      if (!blocked) {
+        for (const mon of WORLD_MONSTERS) {
+          if (Math.hypot(mx - mon.position[0], mz - mon.position[2]) < 16) {
+            blocked = true;
+            break;
+          }
+        }
+      }
+      if (!blocked) {
+        for (const res of WORLD_RESOURCES) {
+          if (Math.hypot(mx - res.position[0], mz - res.position[2]) < 14) {
+            blocked = true;
+            break;
+          }
+        }
+      }
+      if (blocked) continue;
+      if (this.getDistanceToRoads(mx, mz) < 10.5) continue;
+
+      const nile = getDistanceToNile(mx, mz);
+      if (nile.distBeyondWater < 7.0) continue;
+
+      const my = this.getHeightAt(mx, mz);
+      if (my > 32.0 || my < 4.5) continue;
+
+      const mScale = 0.72 + seededRandom() * 0.62;
+      dummy.position.set(mx, my, mz);
+      dummy.rotation.set(0, seededRandom() * Math.PI * 2, 0);
+      dummy.scale.set(mScale, mScale, mScale);
+      dummy.updateMatrix();
+
+      mapleTrunkInst.setMatrixAt(mapleIdx, dummy.matrix);
+      mapleMainInst.setMatrixAt(mapleIdx, dummy.matrix);
+      mapleSideInst.setMatrixAt(mapleIdx, dummy.matrix);
+      mapleTopInst.setMatrixAt(mapleIdx, dummy.matrix);
+
+      const baseHex = maplePalette[Math.floor(seededRandom() * maplePalette.length)];
+      mapleCol.set(baseHex).offsetHSL((seededRandom() - 0.5) * 0.03, 0.04, (seededRandom() - 0.5) * 0.06);
+      mapleMainInst.setColorAt(mapleIdx, mapleCol);
+      mapleSideInst.setColorAt(mapleIdx, mapleCol.clone().offsetHSL(0.015, 0, 0.04));
+      mapleTopInst.setColorAt(mapleIdx, mapleCol.clone().offsetHSL(-0.015, 0.02, 0.06));
+      mapleIdx++;
+    }
+
+    mapleTrunkInst.count = mapleIdx;
+    mapleMainInst.count = mapleIdx;
+    mapleSideInst.count = mapleIdx;
+    mapleTopInst.count = mapleIdx;
+    mapleTrunkInst.instanceMatrix.needsUpdate = true;
+    mapleMainInst.instanceMatrix.needsUpdate = true;
+    mapleSideInst.instanceMatrix.needsUpdate = true;
+    mapleTopInst.instanceMatrix.needsUpdate = true;
+    if (mapleMainInst.instanceColor) mapleMainInst.instanceColor.needsUpdate = true;
+    if (mapleSideInst.instanceColor) mapleSideInst.instanceColor.needsUpdate = true;
+    if (mapleTopInst.instanceColor) mapleTopInst.instanceColor.needsUpdate = true;
+    mapleTrunkInst.computeBoundingSphere();
+    mapleMainInst.computeBoundingSphere();
+    mapleSideInst.computeBoundingSphere();
+    mapleTopInst.computeBoundingSphere();
+
+    this.vegetationGroup.add(mapleTrunkInst, mapleMainInst, mapleSideInst, mapleTopInst);
+
+    // Hardware-Instanced Random Vegetable Garden Patches (Raised Soil Beds, Cabbages, Pumpkins & Carrots)
+    const MAX_VEGGIE_BEDS = 150;
+    const bedSoilGeo = new THREE.BoxGeometry(3.8, 0.34, 2.5);
+    bedSoilGeo.translate(0, 0.2, 0);
+    const bedTimberGeo = new THREE.BoxGeometry(4.06, 0.24, 2.76);
+    bedTimberGeo.translate(0, 0.11, 0);
+    const cabbageGeo = new THREE.DodecahedronGeometry(0.42, 0);
+    const rootVegGeo = new THREE.SphereGeometry(0.36, 7, 6);
+    rootVegGeo.scale(1.1, 0.8, 1.1);
+
+    const bedSoilMat = new THREE.MeshStandardMaterial({ color: 0x3b2616, roughness: 0.95 });
+    const bedTimberMat = new THREE.MeshStandardMaterial({ color: 0x6b4423, roughness: 0.9 });
+    const veggieMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.72, flatShading: true });
+
+    const bedInst = new THREE.InstancedMesh(bedSoilGeo, bedSoilMat, MAX_VEGGIE_BEDS);
+    const bedRimInst = new THREE.InstancedMesh(bedTimberGeo, bedTimberMat, MAX_VEGGIE_BEDS);
+    const cabbageInst = new THREE.InstancedMesh(cabbageGeo, veggieMat, MAX_VEGGIE_BEDS * 3);
+    const harvestCropInst = new THREE.InstancedMesh(rootVegGeo, veggieMat, MAX_VEGGIE_BEDS * 3);
+
+    bedInst.receiveShadow = true;
+    bedRimInst.castShadow = true;
+    bedRimInst.receiveShadow = true;
+    cabbageInst.castShadow = true;
+    harvestCropInst.castShadow = true;
+
+    const vegCropDummy = new THREE.Object3D();
+    const vegCol = new THREE.Color();
+    const greenPalette = ['#22c55e', '#4ade80', '#16a34a', '#65a30d'];
+    const harvestPalette = ['#f97316', '#fb923c', '#ef4444', '#facc15'];
+    let veggieBedIdx = 0;
+    let cabbageIdx = 0;
+    let harvestIdx = 0;
+
+    for (let i = 0; i < 900 && veggieBedIdx < MAX_VEGGIE_BEDS; i++) {
+      const vx = 70 + grassRand() * 3060;
+      const vz = 70 + grassRand() * 3060;
+
+      if (Math.hypot(vx - 1600, vz - 1600) < 92) continue;
+      let nearObstacle = false;
+      for (const plot of RESERVED_PLOTS) {
+        if (Math.hypot(vx - plot.position[0], vz - plot.position[2]) < plot.radius + 14.0) {
+          nearObstacle = true;
+          break;
+        }
+      }
+      if (!nearObstacle) {
+        for (const mon of WORLD_MONSTERS) {
+          if (Math.hypot(vx - mon.position[0], vz - mon.position[2]) < 15.0) {
+            nearObstacle = true;
+            break;
+          }
+        }
+      }
+      if (!nearObstacle) {
+        for (const res of WORLD_RESOURCES) {
+          if (Math.hypot(vx - res.position[0], vz - res.position[2]) < 13.0) {
+            nearObstacle = true;
+            break;
+          }
+        }
+      }
+      if (nearObstacle) continue;
+      if (this.getDistanceToRoads(vx, vz) < 11.5) continue;
+
+      const nile = getDistanceToNile(vx, vz);
+      if (nile.distBeyondWater < 7.5) continue;
+
+      const vy = this.getHeightAt(vx, vz);
+      const vhR = this.getHeightAt(Math.min(3199.5, vx + 3), vz);
+      const vhU = this.getHeightAt(vx, Math.min(3199.5, vz + 3));
+      const vSlope = Math.hypot(vy - vhR, vy - vhU);
+      if (vSlope > 1.75 || vy > 24.0 || vy < 4.5) continue;
+
+      const bedYaw = grassRand() * Math.PI * 2;
+      const bedScale = 0.88 + grassRand() * 0.42;
+      dummy.position.set(vx, vy - 0.04, vz);
+      dummy.rotation.set(0, bedYaw, 0);
+      dummy.scale.set(bedScale, bedScale, bedScale);
+      dummy.updateMatrix();
+      bedInst.setMatrixAt(veggieBedIdx, dummy.matrix);
+      bedRimInst.setMatrixAt(veggieBedIdx, dummy.matrix);
+
+      const cosY = Math.cos(bedYaw);
+      const sinY = Math.sin(bedYaw);
+
+      for (let c = 0; c < 3; c++) {
+        const lx = (-1.1 + c * 1.1) * bedScale;
+        const lz = -0.52 * bedScale;
+        const wx = vx + lx * cosY + lz * sinY;
+        const wz = vz - lx * sinY + lz * cosY;
+        const cs = bedScale * (0.85 + grassRand() * 0.35);
+        vegCropDummy.position.set(wx, vy + 0.44 * bedScale, wz);
+        vegCropDummy.rotation.set(0, grassRand() * Math.PI, 0);
+        vegCropDummy.scale.set(cs, cs * 0.88, cs);
+        vegCropDummy.updateMatrix();
+        cabbageInst.setMatrixAt(cabbageIdx, vegCropDummy.matrix);
+        vegCol.set(greenPalette[Math.floor(grassRand() * greenPalette.length)]);
+        cabbageInst.setColorAt(cabbageIdx, vegCol);
+        cabbageIdx++;
+      }
+
+      for (let h = 0; h < 3; h++) {
+        const lx = (-1.05 + h * 1.05) * bedScale;
+        const lz = 0.56 * bedScale;
+        const wx = vx + lx * cosY + lz * sinY;
+        const wz = vz - lx * sinY + lz * cosY;
+        const hs = bedScale * (0.85 + grassRand() * 0.38);
+        vegCropDummy.position.set(wx, vy + 0.42 * bedScale, wz);
+        vegCropDummy.rotation.set(0, grassRand() * Math.PI, 0);
+        vegCropDummy.scale.set(hs, hs, hs);
+        vegCropDummy.updateMatrix();
+        harvestCropInst.setMatrixAt(harvestIdx, vegCropDummy.matrix);
+        vegCol.set(harvestPalette[Math.floor(grassRand() * harvestPalette.length)]);
+        harvestCropInst.setColorAt(harvestIdx, vegCol);
+        harvestIdx++;
+      }
+
+      veggieBedIdx++;
+    }
+
+    bedInst.count = veggieBedIdx;
+    bedRimInst.count = veggieBedIdx;
+    cabbageInst.count = cabbageIdx;
+    harvestCropInst.count = harvestIdx;
+    bedInst.instanceMatrix.needsUpdate = true;
+    bedRimInst.instanceMatrix.needsUpdate = true;
+    cabbageInst.instanceMatrix.needsUpdate = true;
+    harvestCropInst.instanceMatrix.needsUpdate = true;
+    if (cabbageInst.instanceColor) cabbageInst.instanceColor.needsUpdate = true;
+    if (harvestCropInst.instanceColor) harvestCropInst.instanceColor.needsUpdate = true;
+    bedInst.computeBoundingSphere();
+    bedRimInst.computeBoundingSphere();
+    cabbageInst.computeBoundingSphere();
+    harvestCropInst.computeBoundingSphere();
+
+    this.vegetationGroup.add(bedInst, bedRimInst, cabbageInst, harvestCropInst);
   }
 
   /**
@@ -2042,27 +2309,59 @@ export class TerrainGenerator {
     }
   }
 
+  private lodProxyCam: THREE.OrthographicCamera | null = null;
+
   /**
    * Living Animation Update for Terrain (LOD Chunks, Flowing Nile River, High-Ridge Mist)
    */
-  public updateTerrainOverflow(delta: number, elapsed: number, camera?: THREE.Camera) {
+  public updateTerrainOverflow(
+    delta: number,
+    elapsed: number,
+    camera?: THREE.Camera,
+    focusTarget?: THREE.Vector3,
+    effectiveViewDistance?: number
+  ) {
     this.grassWindUniform.value = elapsed;
 
     if (this.currentLodMode === 'auto' && camera) {
+      let evalCam: THREE.Camera = camera;
+      let evalX = camera.position.x;
+      let evalZ = camera.position.z;
+
+      if (focusTarget && typeof effectiveViewDistance === 'number') {
+        if (!this.lodProxyCam) {
+          this.lodProxyCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 1, 10000);
+        }
+        const dirX = camera.position.x - focusTarget.x;
+        const dirY = camera.position.y - focusTarget.y;
+        const dirZ = camera.position.z - focusTarget.z;
+        const len = Math.hypot(dirX, dirY, dirZ) || 1;
+        const scale = effectiveViewDistance / len;
+        this.lodProxyCam.position.set(
+          focusTarget.x + dirX * scale,
+          focusTarget.y + dirY * scale,
+          focusTarget.z + dirZ * scale
+        );
+        this.lodProxyCam.updateMatrixWorld();
+        evalCam = this.lodProxyCam;
+        evalX = this.lodProxyCam.position.x;
+        evalZ = this.lodProxyCam.position.z;
+      }
+
       this.lodFrameCounter++;
-      const dx = camera.position.x - this.lastLodCamX;
-      const dz = camera.position.z - this.lastLodCamZ;
+      const dx = evalX - this.lastLodCamX;
+      const dz = evalZ - this.lastLodCamZ;
       const movedEnough =
         Number.isNaN(this.lastLodCamX) ||
         dx * dx + dz * dz > 36 ||
         this.lastLodBiasApplied !== this.lodBiasScale ||
         this.lodFrameCounter % 3 === 0;
       if (movedEnough) {
-        this.lastLodCamX = camera.position.x;
-        this.lastLodCamZ = camera.position.z;
+        this.lastLodCamX = evalX;
+        this.lastLodCamZ = evalZ;
         this.lastLodBiasApplied = this.lodBiasScale;
         for (let i = 0; i < this.lodChunks.length; i++) {
-          this.lodChunks[i].update(camera);
+          this.lodChunks[i].update(evalCam);
         }
       }
     }

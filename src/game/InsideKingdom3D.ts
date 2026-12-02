@@ -7,6 +7,10 @@ import {
   createPrayerFlagTexture,
   createTerrainDetailAlbedoTexture,
   createTerrainSurfaceNormalMap,
+  createTerracottaBrickTexture,
+  createTerracottaTileTexture,
+  createNepaleseDoublePennantTexture,
+  createStripedAwningTexture,
 } from './proceduralTextures';
 import { applyDualScaleGrassShader } from './TerrainGenerator';
 import {
@@ -17,11 +21,64 @@ import {
   syncContactShadowEntries,
 } from './shadows';
 
-export type MergeBuildingCategory = 'barracks' | 'tower' | 'mill' | 'shrine';
+export type OuterBuildCategory =
+  | 'food_farm'
+  | 'gold_mine'
+  | 'lumber_mill'
+  | 'stone_quarry'
+  | 'barracks';
+
+export type InnerCitadelCategory =
+  | 'academy'
+  | 'treasure_house'
+  | 'alliance_hall'
+  | 'hospital'
+  | 'storage'
+  | 'trading_post'
+  | 'watch_tower'
+  | 'wall_gate';
+
+export type LegacyBuildingCategory = 'tower' | 'mill' | 'shrine';
+
+export type MergeBuildingCategory =
+  | InnerCitadelCategory
+  | OuterBuildCategory
+  | LegacyBuildingCategory;
+
+export const OUTER_BUILD_CATEGORIES: OuterBuildCategory[] = [
+  'food_farm',
+  'gold_mine',
+  'lumber_mill',
+  'stone_quarry',
+  'barracks',
+];
+
+export const OUTER_BUILD_DURATION_SEC: Record<OuterBuildCategory, number> = {
+  food_farm: 12,
+  lumber_mill: 14,
+  stone_quarry: 16,
+  gold_mine: 18,
+  barracks: 22,
+};
+
+export interface KingdomBuildQueueItem {
+  id: string;
+  plotId: string;
+  slotIndex: number;
+  category: OuterBuildCategory;
+  cost: { wood: number; stone: number; iron: number; food: number };
+  durationMs: number;
+  startedAt: number | null;
+  completesAt: number | null;
+}
+
+export type PlotZone = 'inner' | 'outer_south';
 
 export interface KingdomMergePlot {
   plotId: string;
   slotIndex: number;
+  zone: PlotZone;
+  locked: boolean;
   position: [number, number, number];
   building: {
     id: string;
@@ -55,118 +112,331 @@ export interface InsideKingdomSnapshot {
   slots: Array<{ slotIndex: number; category: MergeBuildingCategory; level: number } | null>;
 }
 
-export const BUILDING_TEMPLATES: Record<
-  MergeBuildingCategory,
-  {
-    baseName: string;
-    subtitle: string;
-    icon: string;
-    basePower: number;
-    baseCost: { wood: number; stone: number; iron: number; food: number };
-    rewardType: 'wood' | 'stone' | 'iron' | 'food' | 'gold' | 'gems' | 'troops';
-    baseRewardAmount: number;
-    quickActionIcon: string;
-    getProductionText: (level: number) => string;
-    getQuickActionLabel: (level: number) => string;
-    getTierName: (level: number) => string;
-  }
-> = {
+export interface BuildingTemplateSpec {
+  baseName: string;
+  labelName: string;
+  subtitle: string;
+  icon: string;
+  basePower: number;
+  baseCost: { wood: number; stone: number; iron: number; food: number };
+  rewardType: 'wood' | 'stone' | 'iron' | 'food' | 'gold' | 'gems' | 'troops';
+  baseRewardAmount: number;
+  quickActionIcon: string;
+  linkedHubTab?: 'resources' | 'barracks' | 'troops' | 'shrines' | 'congress';
+  linkedActionLabel?: string;
+  getProductionText: (level: number) => string;
+  getQuickActionLabel: (level: number) => string;
+  getTierName: (level: number) => string;
+}
+
+export const BUILDING_TEMPLATES: Record<MergeBuildingCategory, BuildingTemplateSpec> = {
+  academy: {
+    baseName: 'Academy (Pathshala)',
+    labelName: 'Academy',
+    subtitle: 'ROYAL SCHOLARLY RESEARCH & MARTIAL ARTS HALL',
+    icon: '📜',
+    basePower: 3400,
+    baseCost: { wood: 2200, stone: 2400, iron: 1600, food: 1500 },
+    rewardType: 'gems',
+    baseRewardAmount: 20,
+    quickActionIcon: '📚',
+    linkedHubTab: 'troops',
+    linkedActionLabel: 'Open Academy Research',
+    getProductionText: (lvl) => `+${6 * lvl}% Research & Troop Discipline · +${(3400 * lvl).toLocaleString()} Power`,
+    getQuickActionLabel: (lvl) => `Collect Research Grant (+${20 * lvl} Gems)`,
+    getTierName: () => 'Academy (Pathshala)',
+  },
+  treasure_house: {
+    baseName: 'Treasure House (Dhukuti)',
+    labelName: 'Treasure House',
+    subtitle: 'GUARDED LION VAULT & ROYAL TREASURY',
+    icon: '🪙',
+    basePower: 3600,
+    baseCost: { wood: 2000, stone: 2600, iron: 1800, food: 1200 },
+    rewardType: 'gold',
+    baseRewardAmount: 950,
+    quickActionIcon: '💰',
+    linkedHubTab: 'resources',
+    linkedActionLabel: 'Open Royal Vault',
+    getProductionText: (lvl) => `Safeguards Royal Treasury · +${(950 * lvl).toLocaleString()} Gold Tribute`,
+    getQuickActionLabel: (lvl) => `Collect Vault Gold (+${(950 * lvl).toLocaleString()} Gold)`,
+    getTierName: () => 'Treasure House (Dhukuti)',
+  },
+  alliance_hall: {
+    baseName: 'Hall of Alliance (Mandapa)',
+    labelName: 'Hall of Alliance',
+    subtitle: 'THREE-TIER PAGODA DIPLOMACY & SHRINE COUNCIL',
+    icon: '🛕',
+    basePower: 3500,
+    baseCost: { wood: 2100, stone: 2500, iron: 1500, food: 1400 },
+    rewardType: 'gems',
+    baseRewardAmount: 25,
+    quickActionIcon: '🤝',
+    linkedHubTab: 'shrines',
+    linkedActionLabel: 'Open Alliance & Shrines',
+    getProductionText: (lvl) => `Coordinates Allied Rallies & Shrines · +${25 * lvl} Gems`,
+    getQuickActionLabel: (lvl) => `Claim Alliance Blessing (+${25 * lvl} Gems)`,
+    getTierName: () => 'Hall of Alliance (Mandapa)',
+  },
+  hospital: {
+    baseName: 'Hospital (Vaidya Khana)',
+    labelName: 'Hospital',
+    subtitle: 'HIMALAYAN HERB APOTHECARY & WOUNDED CARE',
+    icon: '🌿',
+    basePower: 2900,
+    baseCost: { wood: 1800, stone: 2000, iron: 1100, food: 1800 },
+    rewardType: 'food',
+    baseRewardAmount: 1200,
+    quickActionIcon: '⚕️',
+    linkedHubTab: 'troops',
+    linkedActionLabel: 'Open Hospital Healing',
+    getProductionText: (lvl) => `+${12 * lvl}% Wounded Recovery Speed · Herbal Remedies`,
+    getQuickActionLabel: (lvl) => `Gather Medicinal Herbs (+${(1200 * lvl).toLocaleString()} Food)`,
+    getTierName: () => 'Hospital (Vaidya Khana)',
+  },
+  storage: {
+    baseName: 'Storage (Bhandar Ghar)',
+    labelName: 'Storage',
+    subtitle: 'TWO-STORY GRANARY & CITADEL RESOURCE DEPOT',
+    icon: '🏛️',
+    basePower: 2800,
+    baseCost: { wood: 2200, stone: 2200, iron: 1200, food: 1200 },
+    rewardType: 'stone',
+    baseRewardAmount: 1500,
+    quickActionIcon: '📦',
+    linkedHubTab: 'resources',
+    linkedActionLabel: 'Open Vault Stockpile',
+    getProductionText: (lvl) => `Protects Vault Stockpiles · +${(1500 * lvl).toLocaleString()} Stone Reserve`,
+    getQuickActionLabel: (lvl) => `Draw Depot Reserve (+${(1500 * lvl).toLocaleString()} Stone)`,
+    getTierName: () => 'Storage (Bhandar Ghar)',
+  },
+  trading_post: {
+    baseName: 'Trading Post (Pasal)',
+    labelName: 'Trading Post',
+    subtitle: 'CARAVAN BAZAAR, SPICES & MERCHANT EXCHANGE',
+    icon: '⚖️',
+    basePower: 3000,
+    baseCost: { wood: 2100, stone: 1900, iron: 1300, food: 1500 },
+    rewardType: 'gold',
+    baseRewardAmount: 850,
+    quickActionIcon: '🪙',
+    linkedHubTab: 'resources',
+    linkedActionLabel: 'Open Merchant Bazaar',
+    getProductionText: (lvl) => `Caravan Trade Tariff · +${(850 * lvl).toLocaleString()} Gold / Harvest`,
+    getQuickActionLabel: (lvl) => `Collect Trade Tariff (+${(850 * lvl).toLocaleString()} Gold)`,
+    getTierName: () => 'Trading Post (Pasal)',
+  },
+  watch_tower: {
+    baseName: 'Watch Tower (Kot)',
+    labelName: 'Watch Tower',
+    subtitle: 'CORNER SENTINEL TOWER & NEPALESE FLAG BASTION',
+    icon: '🗼',
+    basePower: 3800,
+    baseCost: { wood: 1900, stone: 2600, iron: 1800, food: 1100 },
+    rewardType: 'gold',
+    baseRewardAmount: 650,
+    quickActionIcon: '🏹',
+    linkedHubTab: 'barracks',
+    linkedActionLabel: 'Open Garrison',
+    getProductionText: (lvl) => `Guards Citadel Perimeter · +${(3800 * lvl).toLocaleString()} Defense Power`,
+    getQuickActionLabel: (lvl) => `Collect Watch Tribute (+${(650 * lvl).toLocaleString()} Gold)`,
+    getTierName: () => 'Watch Tower (Kot)',
+  },
+  wall_gate: {
+    baseName: 'Wall Gatehouse (Wall)',
+    labelName: 'Wall',
+    subtitle: 'FORTIFIED TERRACOTTA WALL, PORTCULLIS & MOAT BRIDGE',
+    icon: '🧱',
+    basePower: 4200,
+    baseCost: { wood: 2400, stone: 3200, iron: 2000, food: 1200 },
+    rewardType: 'stone',
+    baseRewardAmount: 1400,
+    quickActionIcon: '🛡️',
+    linkedHubTab: 'barracks',
+    linkedActionLabel: 'Inspect Gate Fortifications',
+    getProductionText: (lvl) => `Moated Gatehouse Defense · +${(4200 * lvl).toLocaleString()} Wall Strength`,
+    getQuickActionLabel: (lvl) => `Inspect Gate Fortifications (+${(1400 * lvl).toLocaleString()} Stone)`,
+    getTierName: () => 'Wall Gatehouse (Wall)',
+  },
+  // =========================================================================
+  // 5 OUTER-GATE CONSTRUCTIBLE & MERGEABLE BUILDING TYPES (20 Outer Areas)
+  // =========================================================================
+  food_farm: {
+    baseName: 'Food Building',
+    labelName: 'Food Farm',
+    subtitle: 'TERRACED RICE & GRAIN FARMSTEAD',
+    icon: '🌾',
+    basePower: 1850,
+    baseCost: { wood: 1400, stone: 1200, iron: 700, food: 600 },
+    rewardType: 'food',
+    baseRewardAmount: 1700,
+    quickActionIcon: '🌾',
+    getProductionText: (lvl) => `Produces +${(1700 * lvl).toLocaleString()} Food / Harvest · +${(1850 * lvl).toLocaleString()} Power`,
+    getQuickActionLabel: (lvl) => `Harvest Crops (+${(1700 * lvl).toLocaleString()} Food)`,
+    getTierName: (lvl) =>
+      lvl <= 1
+        ? 'Terraced Grain Plot'
+        : lvl === 2
+          ? 'Irrigated Paddy Farmstead'
+          : lvl === 3
+            ? 'Royal Valley Granary Farm'
+            : lvl === 4
+              ? 'Golden Harvest Estate'
+              : 'Grand Himalayan Agrarian Terrace',
+  },
+  gold_mine: {
+    baseName: 'Gold Mine',
+    labelName: 'Gold Mine',
+    subtitle: 'ROYAL GOLD ORE SHAFT & SMELTER',
+    icon: '🪙',
+    basePower: 2200,
+    baseCost: { wood: 1600, stone: 1800, iron: 1200, food: 1000 },
+    rewardType: 'gold',
+    baseRewardAmount: 850,
+    quickActionIcon: '⛏️',
+    getProductionText: (lvl) => `Extracts +${(850 * lvl).toLocaleString()} Gold / Harvest · +${(2200 * lvl).toLocaleString()} Power`,
+    getQuickActionLabel: (lvl) => `Extract Gold Ore (+${(850 * lvl).toLocaleString()} Gold)`,
+    getTierName: (lvl) =>
+      lvl <= 1
+        ? 'Foothill Gold Vein'
+        : lvl === 2
+          ? 'Timber-Shored Ore Mine'
+          : lvl === 3
+            ? 'Royal Aurum Shaft'
+            : lvl === 4
+              ? 'Deep Mountain Mint Works'
+              : 'Imperial Sovereign Gold Foundry',
+  },
+  lumber_mill: {
+    baseName: 'Lumber Production',
+    labelName: 'Lumber Mill',
+    subtitle: 'WATERWHEEL SAWMILL & TIMBER YARD',
+    icon: '🪵',
+    basePower: 1950,
+    baseCost: { wood: 1200, stone: 1500, iron: 900, food: 900 },
+    rewardType: 'wood',
+    baseRewardAmount: 1850,
+    quickActionIcon: '🪓',
+    getProductionText: (lvl) => `Produces +${(1850 * lvl).toLocaleString()} Wood / Harvest · +${(1950 * lvl).toLocaleString()} Power`,
+    getQuickActionLabel: (lvl) => `Harvest Lumber (+${(1850 * lvl).toLocaleString()} Wood)`,
+    getTierName: (lvl) =>
+      lvl <= 1
+        ? 'Pine Timber Yard'
+        : lvl === 2
+          ? 'Waterwheel Cedar Sawmill'
+          : lvl === 3
+            ? 'Highland Joinery & Mill'
+            : lvl === 4
+              ? 'Royal Guild Timber Works'
+              : 'Grand Himalayan Cedar Mill',
+  },
+  stone_quarry: {
+    baseName: 'Stone Quarry',
+    labelName: 'Stone Quarry',
+    subtitle: 'GRANITE MASONRY PIT & JIB CRANE',
+    icon: '🪨',
+    basePower: 2050,
+    baseCost: { wood: 1500, stone: 1100, iron: 1100, food: 1000 },
+    rewardType: 'stone',
+    baseRewardAmount: 1850,
+    quickActionIcon: '⛏️',
+    getProductionText: (lvl) => `Quarries +${(1850 * lvl).toLocaleString()} Stone / Harvest · +${(2050 * lvl).toLocaleString()} Power`,
+    getQuickActionLabel: (lvl) => `Quarry Cut Stone (+${(1850 * lvl).toLocaleString()} Stone)`,
+    getTierName: (lvl) =>
+      lvl <= 1
+        ? 'Granite Cutting Pit'
+        : lvl === 2
+          ? 'Jib-Crane Stone Quarry'
+          : lvl === 3
+            ? 'Ashlar Masonry Works'
+            : lvl === 4
+              ? 'Royal Fortress Quarry'
+              : 'Grand Himalayan Marble Quarry',
+  },
   barracks: {
-    baseName: 'Gurkha War Barracks',
-    subtitle: 'MILITARY INFANTRY & CAVALRY DRILL HALL',
+    baseName: 'Barracks',
+    labelName: 'Barracks',
+    subtitle: 'INFANTRY, ARCHERS & CAVALRY TRAINING HALL',
     icon: '⚔️',
-    basePower: 2400,
-    baseCost: { wood: 2200, stone: 1800, iron: 1400, food: 1600 },
+    basePower: 2450,
+    baseCost: { wood: 2000, stone: 1800, iron: 1400, food: 1400 },
     rewardType: 'troops',
     baseRewardAmount: 180,
     quickActionIcon: '🗡️',
-    getProductionText: (lvl) => `Trains +${180 * lvl} Gurkha Shock Troops · +${(2400 * lvl).toLocaleString()} Power`,
-    getQuickActionLabel: (lvl) => `Train +${180 * lvl} Gurkha Infantry`,
+    linkedHubTab: 'barracks',
+    linkedActionLabel: 'Open Barracks Training',
+    getProductionText: (lvl) => `Trains +${180 * lvl} Troops & Boosts Gate Defense · +${(2450 * lvl).toLocaleString()} Power`,
+    getQuickActionLabel: (lvl) => `Train +${180 * lvl} Troops`,
     getTierName: (lvl) =>
       lvl <= 1
-        ? 'Gurkha Recruit Garrison'
+        ? 'Gurkha Recruit Barracks'
         : lvl === 2
           ? 'Khukuri Vanguard Barracks'
           : lvl === 3
             ? 'Royal Highland War Hall'
             : lvl === 4
-              ? 'Grand Himalayan Citadel Armory'
-              : 'Supreme Dragon Guard War Academy',
+              ? 'Grand Citadel War Academy'
+              : 'Supreme Dragon Guard Barracks',
   },
+  // Legacy compatibility templates (auto-migrated on load)
   tower: {
-    baseName: 'Himalayan Bastion Tower',
-    subtitle: 'FORTIFIED WATCHTOWER & SIEGE DEFENSE',
-    icon: '🏹',
-    basePower: 2800,
+    baseName: 'Watch Tower (Kot)',
+    labelName: 'Watch Tower',
+    subtitle: 'CORNER SENTINEL TOWER',
+    icon: '🗼',
+    basePower: 3800,
     baseCost: { wood: 1900, stone: 2500, iron: 1600, food: 1000 },
     rewardType: 'gold',
-    baseRewardAmount: 450,
-    quickActionIcon: '🛡️',
-    getProductionText: (lvl) => `+${(2800 * lvl).toLocaleString()} Citadel Defense · +${450 * lvl} Garrison Gold`,
-    getQuickActionLabel: (lvl) => `Collect Watchtower Tribute (+${450 * lvl} Gold)`,
-    getTierName: (lvl) =>
-      lvl <= 1
-        ? 'Timber Watchpost'
-        : lvl === 2
-          ? 'Granite Arrow Bastion'
-          : lvl === 3
-            ? 'Gilded Crossbow Spire'
-            : lvl === 4
-              ? 'Dragonfire Artificer Tower'
-              : 'Imperial Sky-Sentinel Fortress',
+    baseRewardAmount: 650,
+    quickActionIcon: '🏹',
+    getProductionText: (lvl) => `+${(3800 * lvl).toLocaleString()} Citadel Defense`,
+    getQuickActionLabel: (lvl) => `Collect Tribute (+${650 * lvl} Gold)`,
+    getTierName: () => 'Watch Tower (Kot)',
   },
   mill: {
-    baseName: 'Sacred Pine & Ore Mill',
-    subtitle: 'WATERWHEEL SAWMILL & BLAST FOUNDRY',
-    icon: '🌲',
+    baseName: 'Lumber Production',
+    labelName: 'Lumber Mill',
+    subtitle: 'WATERWHEEL SAWMILL & TIMBER YARD',
+    icon: '🪵',
     basePower: 1950,
-    baseCost: { wood: 1800, stone: 1800, iron: 1100, food: 1200 },
+    baseCost: { wood: 1200, stone: 1500, iron: 900, food: 900 },
     rewardType: 'wood',
-    baseRewardAmount: 1600,
-    quickActionIcon: '⚙️',
-    getProductionText: (lvl) => `Produces +${(1600 * lvl).toLocaleString()} Wood & Stone / Harvest`,
-    getQuickActionLabel: (lvl) => `Harvest Mill Output (+${(1600 * lvl).toLocaleString()} Wood)`,
-    getTierName: (lvl) =>
-      lvl <= 1
-        ? 'Glacial Stream Sawmill'
-        : lvl === 2
-          ? 'Twin-Wheel Timber & Masonry Mill'
-          : lvl === 3
-            ? 'High-Altitude Iron & Pine Works'
-            : lvl === 4
-              ? 'Royal Guild Waterwheel Foundry'
-              : 'Grand Himalayan Industrial Forge',
+    baseRewardAmount: 1850,
+    quickActionIcon: '🪓',
+    getProductionText: (lvl) => `Produces +${(1850 * lvl).toLocaleString()} Wood / Harvest`,
+    getQuickActionLabel: (lvl) => `Harvest Lumber (+${(1850 * lvl).toLocaleString()} Wood)`,
+    getTierName: (lvl) => `Lv.${lvl} Lumber Mill`,
   },
   shrine: {
-    baseName: 'Golden Mandala Stupa',
-    subtitle: 'SACRED MONASTIC SHRINE & LEYLINE ALTAR',
+    baseName: 'Hall of Alliance (Mandapa)',
+    labelName: 'Hall of Alliance',
+    subtitle: 'THREE-TIER PAGODA COUNCIL',
     icon: '🛕',
-    basePower: 3100,
+    basePower: 3500,
     baseCost: { wood: 2000, stone: 2400, iron: 1500, food: 1500 },
     rewardType: 'gems',
-    baseRewardAmount: 20,
-    quickActionIcon: '💎',
-    getProductionText: (lvl) => `+${8 * lvl}% March Speed · +${20 * lvl} Sacred Gems`,
-    getQuickActionLabel: (lvl) => `Channel Mandala Blessing (+${20 * lvl} Gems)`,
-    getTierName: (lvl) =>
-      lvl <= 1
-        ? 'Whitewashed Prayer Chorten'
-        : lvl === 2
-          ? 'Lotus Terrace Stupa'
-          : lvl === 3
-            ? 'Golden Harmika Sanctuary'
-            : lvl === 4
-              ? 'Enlightened Dharma Pagoda'
-              : 'Supreme Celestial Mandala Temple',
+    baseRewardAmount: 25,
+    quickActionIcon: '🤝',
+    getProductionText: (lvl) => `Coordinates Allied Rallies · +${25 * lvl} Gems`,
+    getQuickActionLabel: (lvl) => `Claim Blessing (+${25 * lvl} Gems)`,
+    getTierName: () => 'Hall of Alliance (Mandapa)',
   },
 };
 
+export function normalizeOuterCategory(cat: MergeBuildingCategory): MergeBuildingCategory {
+  if (cat === 'mill') return 'lumber_mill';
+  if (cat === 'tower') return 'watch_tower';
+  if (cat === 'shrine') return 'alliance_hall';
+  return cat;
+}
+
 export function createBuildingData(category: MergeBuildingCategory, level: number, uniqueSuffix?: string) {
-  const tpl = BUILDING_TEMPLATES[category];
+  const normalized = normalizeOuterCategory(category);
+  const tpl = BUILDING_TEMPLATES[normalized];
   const multiplier = Math.pow(2.15, level - 1);
   return {
-    id: `bldg-${category}-lv${level}-${uniqueSuffix || Math.random().toString(36).slice(2, 7)}`,
-    category,
+    id: `bldg-${normalized}-lv${level}-${uniqueSuffix || Math.random().toString(36).slice(2, 7)}`,
+    category: normalized,
     name: tpl.getTierName(level),
     subtitle: tpl.subtitle,
     icon: tpl.icon,
@@ -182,45 +452,82 @@ export function createBuildingData(category: MergeBuildingCategory, level: numbe
 }
 
 /**
- * 16 Symmetrical 3D Courtyard Plots surrounding the Central Imperial Pagoda Keep at (1600, 10, 1596)
+ * 28 Symmetrical 3D Plots matching Reference Layout:
+ * - Slots 0–7 (inner, locked): 7 Fixed Inner Citadel Buildings + Wall Gatehouse inside the Moated Wall (cannot be removed or moved)
+ * - Slots 8–27 (outer_south): 20 Buildable Areas outside the Moat Bridge in two organized rows flanking the approach road
  */
 const COURTYARD_PLOT_COORDS: Array<[number, number, number]> = [
-  // Inner Ring (8 plots flanking the Keep)
-  [1584, 10.0, 1584],
-  [1572, 10.0, 1584],
-  [1616, 10.0, 1584],
-  [1628, 10.0, 1584],
-  [1584, 10.0, 1598],
-  [1572, 10.0, 1598],
-  [1616, 10.0, 1598],
-  [1628, 10.0, 1598],
-  // Forecourt Southern Ring (8 plots along the Grand Processional Avenue)
-  [1586, 10.0, 1612],
-  [1572, 10.0, 1612],
-  [1614, 10.0, 1612],
-  [1628, 10.0, 1612],
-  [1586, 10.0, 1625],
-  [1572, 10.0, 1625],
-  [1614, 10.0, 1625],
-  [1628, 10.0, 1625],
+  // Inner Walled Courtyard (Slots 0–7, locked fixed structures matching reference image 2)
+  [1570, 11.0, 1571], // 0: Academy (Pathshala) — Upper Terrace West
+  [1629, 11.0, 1571], // 1: Treasure House (Dhukuti) — Upper Terrace East
+  [1580, 10.0, 1611], // 2: Hall of Alliance (Mandapa) — Lower Courtyard West-Center
+  [1564, 10.0, 1630], // 3: Hospital (Vaidya Khana) — Lower Courtyard South-West
+  [1614, 10.0, 1612], // 4: Storage (Bhandar Ghar) — Lower Courtyard East-Center
+  [1634, 10.0, 1602], // 5: Trading Post (Pasal) — Lower Courtyard North-East
+  [1652, 10.0, 1644], // 6: Watch Tower (Kot) — SE Corner Bastion
+  [1600, 10.0, 1646], // 7: Wall Gate (Wall) — South Main Gatehouse
+  // Outer Gate Approach — West Road Row (10 buildable areas: slots 8–17)
+  [1578, 10.0, 1676],
+  [1560, 10.0, 1676],
+  [1578, 10.0, 1692],
+  [1560, 10.0, 1692],
+  [1578, 10.0, 1708],
+  [1560, 10.0, 1708],
+  [1578, 10.0, 1724],
+  [1560, 10.0, 1724],
+  [1578, 10.0, 1740],
+  [1560, 10.0, 1740],
+  // Outer Gate Approach — East Road Row (10 buildable areas: slots 18–27)
+  [1622, 10.0, 1676],
+  [1640, 10.0, 1676],
+  [1622, 10.0, 1692],
+  [1640, 10.0, 1692],
+  [1622, 10.0, 1708],
+  [1640, 10.0, 1708],
+  [1622, 10.0, 1724],
+  [1640, 10.0, 1724],
+  [1622, 10.0, 1740],
+  [1640, 10.0, 1740],
+];
+
+const PLOT_ZONES: PlotZone[] = [
+  'inner', 'inner', 'inner', 'inner', 'inner', 'inner', 'inner', 'inner',
+  'outer_south', 'outer_south', 'outer_south', 'outer_south', 'outer_south',
+  'outer_south', 'outer_south', 'outer_south', 'outer_south', 'outer_south',
+  'outer_south', 'outer_south', 'outer_south', 'outer_south', 'outer_south',
+  'outer_south', 'outer_south', 'outer_south', 'outer_south', 'outer_south',
 ];
 
 const INITIAL_SLOT_SEEDS: Array<{ category: MergeBuildingCategory; level: number } | null> = [
-  // Matching pairs ready for immediate 3D click-to-merge or auto-merge!
+  // Inner Courtyard (8 locked reference citadel slots — cannot be removed or moved)
+  { category: 'academy', level: 1 },
+  { category: 'treasure_house', level: 1 },
+  { category: 'alliance_hall', level: 1 },
+  { category: 'hospital', level: 1 },
+  { category: 'storage', level: 1 },
+  { category: 'trading_post', level: 1 },
+  { category: 'watch_tower', level: 1 },
+  { category: 'wall_gate', level: 1 },
+  // Outer Gate West Row (10 plots: 2 starter Barracks + 1 Food + 7 empty areas ready to build)
   { category: 'barracks', level: 1 },
+  { category: 'food_farm', level: 1 },
   { category: 'barracks', level: 1 },
-  { category: 'tower', level: 1 },
-  { category: 'tower', level: 1 },
-  { category: 'barracks', level: 2 },
-  { category: 'mill', level: 2 },
-  { category: 'shrine', level: 2 },
-  { category: 'tower', level: 2 },
-  { category: 'mill', level: 1 },
-  { category: 'mill', level: 1 },
-  { category: 'shrine', level: 1 },
-  { category: 'shrine', level: 1 },
-  { category: 'barracks', level: 3 },
-  { category: 'shrine', level: 3 },
+  null,
+  null,
+  null,
+  null,
+  null,
+  null,
+  null,
+  // Outer Gate East Row (10 plots: 1 Lumber + 1 Gold Mine + 1 Stone Quarry + 7 empty areas ready to build)
+  { category: 'lumber_mill', level: 1 },
+  { category: 'gold_mine', level: 1 },
+  { category: 'stone_quarry', level: 1 },
+  null,
+  null,
+  null,
+  null,
+  null,
   null,
   null,
 ];
@@ -231,11 +538,22 @@ export class InsideKingdom3D {
 
   private stoneMat: THREE.MeshStandardMaterial;
   private darkStoneMat: THREE.MeshStandardMaterial;
+  private creamStoneMat: THREE.MeshStandardMaterial;
+  private brickMat: THREE.MeshStandardMaterial;
+  private terracottaRoofMat: THREE.MeshStandardMaterial;
   private woodMat: THREE.MeshStandardMaterial;
+  private darkWoodMat: THREE.MeshStandardMaterial;
   private roofMat: THREE.MeshStandardMaterial;
   private crimsonRoofMat: THREE.MeshStandardMaterial;
   private goldMat: THREE.MeshStandardMaterial;
   private whiteStuccoMat: THREE.MeshStandardMaterial;
+  private carpetMat: THREE.MeshStandardMaterial;
+  private moatWaterMat: THREE.MeshStandardMaterial;
+  private dirtRoadMat: THREE.MeshStandardMaterial;
+  private awningMat: THREE.MeshStandardMaterial;
+  private nepaleseFlagMat: THREE.MeshStandardMaterial;
+  private foliageGreenMat: THREE.MeshStandardMaterial;
+  private soilMat: THREE.MeshStandardMaterial;
   private lanternMat: THREE.MeshStandardMaterial;
   private bannerMat: THREE.MeshStandardMaterial;
   private prayerFlagMat: THREE.MeshStandardMaterial;
@@ -256,8 +574,123 @@ export class InsideKingdom3D {
   private animBlessingRings: THREE.Object3D[] = [];
   private animDragonBanners: Array<{ obj: THREE.Object3D; phase: number }> = [];
   private animPrayerFlags: THREE.Object3D[] = [];
+  private animPlotBuildings: Array<{
+    group: THREE.Group;
+    baseScale: number;
+    phase: number;
+    breathAmp: number;
+    swayAmp: number;
+    speed: number;
+  }> = [];
+  private animStaticBuildings: Array<{
+    obj: THREE.Object3D;
+    phase: number;
+    breathAmp: number;
+    swayAmp: number;
+    speed: number;
+  }> = [];
+  private animRoofSways: Array<{
+    obj: THREE.Object3D;
+    baseRotX: number;
+    baseRotZ: number;
+    phase: number;
+    amp: number;
+  }> = [];
+  private animMapleCanopies: Array<{ obj: THREE.Object3D; phase: number; baseRotZ: number }> = [];
+  private animSmokeVents: THREE.Object3D[] = [];
+
+  // Living Kingdom details: Chimney smoke pool, fireflies, villagers, carts, and gate troops
+  private smokePool: Array<{
+    mesh: THREE.Mesh;
+    mat: THREE.MeshStandardMaterial;
+    active: boolean;
+    life: number;
+    maxLife: number;
+    vx: number;
+    vy: number;
+    vz: number;
+    baseScale: number;
+  }> = [];
+  private smokeSpawnTimer = 0;
+  private smokeEmitterIdx = 0;
+  private readonly _tempVentPos = new THREE.Vector3();
+
+  private gatePortcullisGroup: THREE.Group | null = null;
+  private gatePortcullisLift = 0;
+
+  private dustPool: Array<{
+    mesh: THREE.Mesh;
+    mat: THREE.MeshStandardMaterial;
+    active: boolean;
+    life: number;
+    maxLife: number;
+    vx: number;
+    vy: number;
+    vz: number;
+    baseScale: number;
+  }> = [];
+  private dustSpawnTimer = 0;
+  private dustSeed = 0;
+
+  private fireflyPoints: THREE.Points | null = null;
+  private fireflyMat: THREE.PointsMaterial | null = null;
+  private fireflyBasePos: Float32Array = new Float32Array(0);
+  private fireflyPhase: Float32Array = new Float32Array(0);
+  private fireflyPosAttr: THREE.BufferAttribute | null = null;
+
+  private gatePatrolUnits: Array<{
+    group: THREE.Group;
+    leftLeg: THREE.Object3D;
+    rightLeg: THREE.Object3D;
+    leftArm: THREE.Object3D;
+    rightArm: THREE.Object3D;
+    waypoints: Array<[number, number]>;
+    speed: number;
+    progress: number;
+    phase: number;
+  }> = [];
+
+  private trainSquadPool: Array<{
+    active: boolean;
+    progress: number;
+    waypoints: Array<[number, number]>;
+    soldiers: Array<{
+      group: THREE.Group;
+      leftLeg: THREE.Object3D;
+      rightLeg: THREE.Object3D;
+      leftArm: THREE.Object3D;
+      rightArm: THREE.Object3D;
+      offsetX: number;
+      offsetZ: number;
+      phase: number;
+    }>;
+  }> = [];
+
+  private villagerUnits: Array<{
+    group: THREE.Group;
+    leftLeg: THREE.Object3D;
+    rightLeg: THREE.Object3D;
+    leftArm: THREE.Object3D;
+    rightArm: THREE.Object3D;
+    waypoints: Array<[number, number]>;
+    speed: number;
+    progress: number;
+    phase: number;
+  }> = [];
+
+  private harvestCartUnits: Array<{
+    group: THREE.Group;
+    wheelL: THREE.Object3D;
+    wheelR: THREE.Object3D;
+    driverLeftLeg: THREE.Object3D;
+    driverRightLeg: THREE.Object3D;
+    waypoints: Array<[number, number]>;
+    speed: number;
+    progress: number;
+  }> = [];
 
   private keepGroup = new THREE.Group();
+  private keepBodyGroup = new THREE.Group();
   private keepLevel = 20;
   private keepMaxLevel = 30;
   private keepPower = 24000;
@@ -274,59 +707,133 @@ export class InsideKingdom3D {
   // Callbacks to WorldMap & React UI
   private onStateChange?: (state: InsideKingdomState) => void;
   private onMergeEffect?: (worldPos: THREE.Vector3, text: string, color: string) => void;
+  private onInnerPlotActivate?: (plotId: string, category: MergeBuildingCategory | 'keep') => void;
+
+  // Timed Construction Queue Plot Markers
+  private constructingPlotId: string | null = null;
+  private queuedPlotIds = new Set<string>();
 
   constructor(options?: {
     onStateChange?: (state: InsideKingdomState) => void;
     onMergeEffect?: (worldPos: THREE.Vector3, text: string, color: string) => void;
+    onInnerPlotActivate?: (plotId: string, category: MergeBuildingCategory | 'keep') => void;
   }) {
     this.onStateChange = options?.onStateChange;
     this.onMergeEffect = options?.onMergeEffect;
+    this.onInnerPlotActivate = options?.onInnerPlotActivate;
 
     const stoneTex = createStoneBrickTexture();
+    const brickTex = createTerracottaBrickTexture();
+    const tileTex = createTerracottaTileTexture();
     const woodTex = createWoodPlankTexture();
     const roofTex = createRoofTileTexture();
     const dragonBannerTex = createDragonBannerTexture();
     const prayerFlagTex = createPrayerFlagTexture();
+    const nepaleseFlagTex = createNepaleseDoublePennantTexture();
+    const awningTex = createStripedAwningTexture();
 
     this.stoneMat = new THREE.MeshStandardMaterial({
       map: stoneTex,
-      roughness: 0.82,
-      metalness: 0.14,
+      color: 0xc2b9a9,
+      roughness: 0.84,
+      metalness: 0.08,
     });
     this.darkStoneMat = new THREE.MeshStandardMaterial({
       map: stoneTex,
-      color: 0x64748b,
+      color: 0x7a7f85,
       roughness: 0.86,
-      metalness: 0.18,
+      metalness: 0.12,
+    });
+    this.creamStoneMat = new THREE.MeshStandardMaterial({
+      map: stoneTex,
+      color: 0xe6dcc9,
+      roughness: 0.78,
+      metalness: 0.06,
+    });
+    this.brickMat = new THREE.MeshStandardMaterial({
+      map: brickTex,
+      roughness: 0.78,
+      metalness: 0.06,
+    });
+    this.terracottaRoofMat = new THREE.MeshStandardMaterial({
+      map: tileTex,
+      roughness: 0.62,
+      metalness: 0.14,
     });
     this.woodMat = new THREE.MeshStandardMaterial({
       map: woodTex,
+      color: 0x7c4a26,
       roughness: 0.74,
+      metalness: 0.05,
+    });
+    this.darkWoodMat = new THREE.MeshStandardMaterial({
+      map: woodTex,
+      color: 0x452815,
+      roughness: 0.78,
       metalness: 0.06,
     });
     this.roofMat = new THREE.MeshStandardMaterial({
       map: roofTex,
-      color: 0x334155,
+      color: 0xa34f34,
       roughness: 0.58,
-      metalness: 0.22,
+      metalness: 0.16,
     });
     this.crimsonRoofMat = new THREE.MeshStandardMaterial({
-      map: roofTex,
-      color: 0x991b1b,
-      roughness: 0.52,
-      metalness: 0.2,
+      map: tileTex,
+      color: 0xc25d3b,
+      roughness: 0.56,
+      metalness: 0.16,
     });
     this.goldMat = new THREE.MeshStandardMaterial({
       color: 0xfacc15,
-      roughness: 0.28,
+      roughness: 0.25,
       metalness: 0.92,
       emissive: 0x854d0e,
-      emissiveIntensity: 0.38,
+      emissiveIntensity: 0.35,
     });
     this.whiteStuccoMat = new THREE.MeshStandardMaterial({
-      color: 0xf8fafc,
-      roughness: 0.65,
-      metalness: 0.08,
+      color: 0xf3eadc,
+      roughness: 0.7,
+      metalness: 0.05,
+    });
+    this.carpetMat = new THREE.MeshStandardMaterial({
+      color: 0xb91c1c,
+      roughness: 0.82,
+      metalness: 0.04,
+    });
+    this.moatWaterMat = new THREE.MeshStandardMaterial({
+      color: 0x2e86c1,
+      roughness: 0.16,
+      metalness: 0.22,
+      transparent: true,
+      opacity: 0.9,
+    });
+    this.dirtRoadMat = new THREE.MeshStandardMaterial({
+      color: 0xc5a276,
+      roughness: 0.92,
+      metalness: 0.02,
+    });
+    this.awningMat = new THREE.MeshStandardMaterial({
+      map: awningTex,
+      roughness: 0.72,
+      side: THREE.DoubleSide,
+    });
+    this.nepaleseFlagMat = new THREE.MeshStandardMaterial({
+      map: nepaleseFlagTex,
+      transparent: true,
+      alphaTest: 0.15,
+      side: THREE.DoubleSide,
+      roughness: 0.55,
+    });
+    this.foliageGreenMat = new THREE.MeshStandardMaterial({
+      color: 0x3b7d31,
+      roughness: 0.8,
+      metalness: 0.04,
+    });
+    this.soilMat = new THREE.MeshStandardMaterial({
+      color: 0x5c3a24,
+      roughness: 0.94,
+      metalness: 0.02,
     });
     this.lanternMat = new THREE.MeshStandardMaterial({
       color: 0xfef08a,
@@ -350,6 +857,7 @@ export class InsideKingdom3D {
     this.initWalledCourtyardEnvironment();
     this.initCentralImperialKeep();
     this.initMergePlots();
+    this.initLivingKingdomDetails(10.0);
     this.refreshAnimatedPartsCache();
     this.refreshHighlightsAndLabels();
   }
@@ -360,6 +868,11 @@ export class InsideKingdom3D {
     this.animBlessingRings = [];
     this.animDragonBanners = [];
     this.animPrayerFlags = [];
+    this.animPlotBuildings = [];
+    this.animStaticBuildings = [];
+    this.animRoofSways = [];
+    this.animMapleCanopies = [];
+    this.animSmokeVents = [];
     this.rootGroup.traverse((obj) => {
       const ud = obj.userData;
       if (!ud) return;
@@ -373,6 +886,39 @@ export class InsideKingdom3D {
         this.animDragonBanners.push({ obj, phase: Number(ud.phase || 0) });
       } else if (ud.isPrayerFlag) {
         this.animPrayerFlags.push(obj);
+      } else if (ud.isMapleCanopy) {
+        this.animMapleCanopies.push({
+          obj,
+          phase: Number(ud.phase || 0),
+          baseRotZ: Number(ud.baseRotZ || 0),
+        });
+      } else if (ud.isSmokeVent) {
+        this.animSmokeVents.push(obj);
+      } else if (ud.isPlotBuilding) {
+        this.animPlotBuildings.push({
+          group: obj as THREE.Group,
+          baseScale: Number(ud.baseScale || 1),
+          phase: Number(ud.phase || 0),
+          breathAmp: Number(ud.breathAmp || 0.014),
+          swayAmp: Number(ud.swayAmp || 0.008),
+          speed: Number(ud.speed || 1.4),
+        });
+      } else if (ud.isStaticBuildingBody) {
+        this.animStaticBuildings.push({
+          obj,
+          phase: Number(ud.phase || 0),
+          breathAmp: Number(ud.breathAmp || 0.011),
+          swayAmp: Number(ud.swayAmp || 0.005),
+          speed: Number(ud.speed || 1.05),
+        });
+      } else if (ud.isRoofSway) {
+        this.animRoofSways.push({
+          obj,
+          baseRotX: Number(ud.baseRotX ?? obj.rotation.x),
+          baseRotZ: Number(ud.baseRotZ ?? obj.rotation.z),
+          phase: Number(ud.phase || 0),
+          amp: Number(ud.amp || 0.007),
+        });
       }
     });
   }
@@ -416,6 +962,12 @@ export class InsideKingdom3D {
     };
   }
 
+  private getPreferredZone(category: MergeBuildingCategory): PlotZone {
+    return OUTER_BUILD_CATEGORIES.includes(category as OuterBuildCategory) || category === 'mill'
+      ? 'outer_south'
+      : 'inner';
+  }
+
   public restoreState(snapshot: Partial<InsideKingdomSnapshot>): void {
     if (typeof snapshot.keepLevel === 'number' && snapshot.keepLevel >= 1) {
       this.keepLevel = Math.min(this.keepMaxLevel, Math.max(1, Math.round(snapshot.keepLevel)));
@@ -430,40 +982,74 @@ export class InsideKingdom3D {
         if (oldSprite.material.map) oldSprite.material.map.dispose();
         oldSprite.material.dispose();
       }
-      const keepSprite = this.createBadgeSprite(
-        `🏯 Lv.${this.keepLevel} Imperial Pagoda Keep`,
-        'SUPREME CITADEL THRONE',
-        '#facc15',
-        false
-      );
-      keepSprite.position.set(0, 28.2, 0);
-      keepSprite.scale.set(16, 4.0, 1);
+      const keepSprite = this.createReferenceLabelSprite(`Castle`, `Lv.${this.keepLevel}`);
+      keepSprite.position.set(0, 22.8, 0);
+      keepSprite.scale.set(11.6, 3.1, 1);
       this.keepGroup.add(keepSprite);
       this.plotLabelSpritesMap.set('keep', keepSprite);
     }
 
     if (Array.isArray(snapshot.slots)) {
+      const normalizedSlots: Array<{ category: MergeBuildingCategory; level: number } | null> = new Array(
+        this.plots.length
+      ).fill(null);
+      const displacedOuter: Array<{ category: MergeBuildingCategory; level: number }> = [];
+
+      const isLegacy16 = snapshot.slots.length <= 16;
+
+      for (let i = 0; i < snapshot.slots.length; i++) {
+        const savedSlot = snapshot.slots[i];
+        if (!savedSlot || !savedSlot.category || !BUILDING_TEMPLATES[savedSlot.category]) {
+          continue;
+        }
+        const cat = normalizeOuterCategory(savedSlot.category);
+        const lvl = Math.min(10, Math.max(1, Math.round(savedSlot.level || 1)));
+        const preferredZone = this.getPreferredZone(cat);
+        if (preferredZone === 'outer_south') {
+          if (i < this.plots.length && this.plots[i].zone === 'outer_south' && (!isLegacy16 || cat === 'barracks')) {
+            normalizedSlots[i] = { category: cat, level: lvl };
+          } else {
+            displacedOuter.push({ category: cat, level: lvl });
+          }
+        }
+      }
+
+      // Always keep slots 0..7 locked to the 8 Reference Inner Citadel structures
+      for (let i = 0; i < 8; i++) {
+        if (INITIAL_SLOT_SEEDS[i]) {
+          normalizedSlots[i] = {
+            category: INITIAL_SLOT_SEEDS[i]!.category,
+            level: Math.max(1, Math.floor(this.keepLevel / 6)),
+          };
+        }
+      }
+
+      // Place outer-gate buildings onto the 20 outer plots cleanly
+      for (const bldg of displacedOuter) {
+        const range =
+          bldg.category === 'barracks'
+            ? [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27]
+            : [18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17];
+        const targetIdx = range.find((idx) => normalizedSlots[idx] === null);
+        if (targetIdx !== undefined) {
+          normalizedSlots[targetIdx] = bldg;
+        }
+      }
+
       for (let i = 0; i < this.plots.length; i++) {
         const plot = this.plots[i];
-        const savedSlot = snapshot.slots[i];
-        if (
-          savedSlot &&
-          (savedSlot.category === 'barracks' ||
-            savedSlot.category === 'tower' ||
-            savedSlot.category === 'mill' ||
-            savedSlot.category === 'shrine')
-        ) {
-          const lvl = Math.min(10, Math.max(1, Math.round(savedSlot.level || 1)));
-          plot.building = createBuildingData(savedSlot.category, lvl, `${plot.slotIndex}`);
-        } else if (savedSlot === null) {
-          plot.building = null;
-        }
+        const entry = normalizedSlots[i];
+        plot.building = entry ? createBuildingData(entry.category, entry.level, `${plot.slotIndex}`) : null;
         this.rebuildPlot3DMesh(plot);
       }
     }
 
     if (snapshot.selectedPlotId !== undefined) {
-      this.selectedPlotId = snapshot.selectedPlotId;
+      const validPlot =
+        snapshot.selectedPlotId === null ||
+        snapshot.selectedPlotId === 'keep' ||
+        this.plots.some((p) => p.plotId === snapshot.selectedPlotId);
+      this.selectedPlotId = validPlot ? snapshot.selectedPlotId : 'keep';
     }
 
     this.refreshAnimatedPartsCache();
@@ -498,8 +1084,7 @@ export class InsideKingdom3D {
   private initWalledCourtyardEnvironment() {
     const center = new THREE.Vector3(1600, 10.0, 1600);
 
-    // Seamless Contoured Himalayan Highland Grass Valley surrounding the Citadel (1800m x 1800m)
-    // Eliminates flat rectangular meadow edges and matches World Map dual-scale PBR turf quality
+    // 1. Contoured Himalayan Highland Grass Valley surrounding the Citadel & 20 Outer Plots
     const grassValleyMat = new THREE.MeshStandardMaterial({
       vertexColors: true,
       map: createTerrainDetailAlbedoTexture(),
@@ -516,7 +1101,6 @@ export class InsideKingdom3D {
       for (let i = -halfSteps; i <= halfSteps; i++) {
         const s = i / halfSteps;
         const absS = Math.abs(s);
-        // Dense spacing (~5-8m) near courtyard & forest belt, stretching smoothly to horizon
         const eased = Math.sign(s) * (absS * 0.14 + Math.pow(absS, 2.7) * 0.86);
         vals.push(eased * halfExtent);
       }
@@ -530,12 +1114,10 @@ export class InsideKingdom3D {
     const vCount = vCols * vRows;
 
     const evalValleyHeight = (dx: number, dz: number): number => {
-      // Distance outside the Citadel + forest belt box (kept calm & flat where trees/lanterns stand)
-      const boxDx = Math.max(0, Math.abs(dx) - 78);
-      const boxDz = Math.max(0, Math.abs(dz - 4) - 70);
+      const boxDx = Math.max(0, Math.abs(dx) - 84);
+      const boxDz = dz < 0 ? Math.max(0, -dz - 84) : Math.max(0, dz - 162);
       const outBox = Math.hypot(boxDx, boxDz);
-      // Keep southern Main Gate approach corridor gently graded
-      const inSouthGateRoad = dz > 50 && Math.abs(dx) < 16;
+      const inSouthGateRoad = dz > 142 && Math.abs(dx) < 16;
       const roadFlatten = inSouthGateRoad ? 1 - THREE.MathUtils.smoothstep(Math.abs(dx), 7, 16) : 0;
 
       if (outBox <= 0.01) {
@@ -559,8 +1141,8 @@ export class InsideKingdom3D {
     const vIndices: number[] = [];
 
     const forestLoamCol = new THREE.Color('#2d5a2b');
-    const meadowGrassCol = new THREE.Color('#47833a');
-    const sunlitHillCol = new THREE.Color('#5a9240');
+    const meadowGrassCol = new THREE.Color('#4f8f3d');
+    const sunlitHillCol = new THREE.Color('#66a347');
     const highlandRidgeCol = new THREE.Color('#3b6e37');
     const tempValleyCol = new THREE.Color();
     const uvScale = 0.044;
@@ -594,15 +1176,15 @@ export class InsideKingdom3D {
         vUvs[vIdx * 2] = wx * uvScale;
         vUvs[vIdx * 2 + 1] = wz * uvScale;
 
-        const boxDx = Math.max(0, Math.abs(dx) - 54);
-        const boxDz = Math.max(0, Math.abs(dz) - 48);
+        const boxDx = Math.max(0, Math.abs(dx) - 70);
+        const boxDz = dz < 0 ? Math.max(0, -dz - 64) : Math.max(0, dz - 152);
         const wallDist = Math.hypot(boxDx, boxDz);
         const forestBand = wallDist < 34 ? 1 - THREE.MathUtils.smoothstep(wallDist, 6, 34) : 0;
         const macroWave = Math.sin(wx * 0.011 + wz * 0.009) * 0.5 + 0.5;
         const elevGain = Math.max(0, wy - center.y);
 
         tempValleyCol.copy(meadowGrassCol).lerp(sunlitHillCol, macroWave * 0.45);
-        tempValleyCol.lerp(forestLoamCol, forestBand * 0.62);
+        tempValleyCol.lerp(forestLoamCol, forestBand * 0.58);
         if (elevGain > 6) {
           tempValleyCol.lerp(highlandRidgeCol, THREE.MathUtils.clamp((elevGain - 6) / 28, 0, 0.55));
         }
@@ -637,227 +1219,219 @@ export class InsideKingdom3D {
     valleyMesh.name = 'InsideKingdomGrassValley';
     this.rootGroup.add(valleyMesh);
 
-    // Dressed Outer Granite Footing Plinth anchoring the Citadel walls & corners cleanly into grass
-    const outerWallCurb = this.addMesh(
+    // 2. SURROUNDING BLUE WATER MOAT & STONE EMBANKMENT (Encircling the Fortified Walls)
+    const moatBed = this.addMesh(
       this.rootGroup,
-      new THREE.BoxGeometry(108.8, 0.44, 96.8),
-      this.stoneMat,
+      new THREE.BoxGeometry(134, 0.14, 122),
+      this.darkStoneMat,
       1600,
-      center.y - 0.14,
+      center.y - 0.16,
       1600,
       false
     );
-    outerWallCurb.receiveShadow = true;
+    moatBed.receiveShadow = true;
 
-    // Grand Paved Royal Granite Courtyard Foundation Slab inside the Wall Border (104m x 92m: X=1548..1652, Z=1554..1646)
+    const moatWater = this.addMesh(
+      this.rootGroup,
+      new THREE.BoxGeometry(132, 0.18, 120),
+      this.moatWaterMat,
+      1600,
+      center.y - 0.04,
+      1600,
+      false
+    );
+    moatWater.renderOrder = 1;
+
+    // Outer Moat Stone Curbing (4 clean segments leaving South Bridge opening at X=1593..1607)
+    this.addMesh(this.rootGroup, new THREE.BoxGeometry(136, 0.55, 1.8), this.creamStoneMat, 1600, center.y + 0.16, 1539, false);
+    this.addMesh(this.rootGroup, new THREE.BoxGeometry(1.8, 0.55, 124), this.creamStoneMat, 1533, center.y + 0.16, 1600, false);
+    this.addMesh(this.rootGroup, new THREE.BoxGeometry(1.8, 0.55, 124), this.creamStoneMat, 1667, center.y + 0.16, 1600, false);
+    this.addMesh(this.rootGroup, new THREE.BoxGeometry(60, 0.55, 1.8), this.creamStoneMat, 1563, center.y + 0.16, 1661, false);
+    this.addMesh(this.rootGroup, new THREE.BoxGeometry(60, 0.55, 1.8), this.creamStoneMat, 1637, center.y + 0.16, 1661, false);
+
+    // Inner Grassy Berm & Sandstone Quay just outside the brick walls
+    const innerMoatBank = this.addMesh(
+      this.rootGroup,
+      new THREE.BoxGeometry(113, 0.42, 101),
+      this.creamStoneMat,
+      1600,
+      center.y - 0.08,
+      1600,
+      false
+    );
+    innerMoatBank.receiveShadow = true;
+
+    // 3. INNER CITADEL COURTYARD SLAB (Cream Sandstone Paving + Lush Courtyard Lawn Borders)
     const courtyardSlab = this.addMesh(
       this.rootGroup,
-      new THREE.BoxGeometry(104, 0.5, 92),
-      this.darkStoneMat,
+      new THREE.BoxGeometry(104, 0.36, 92),
+      this.creamStoneMat,
       1600,
-      center.y - 0.15,
+      center.y - 0.08,
       1600,
       false
     );
     courtyardSlab.receiveShadow = true;
 
-    // Inner Courtyard Golden Border Inlay with non-overlapping mitered corners & corner medallions
-    const borderFrameMat = new THREE.MeshBasicMaterial({
-      color: 0xdfba6e,
-      transparent: true,
-      opacity: 0.62,
-      depthWrite: false,
-    });
-    const addInlay = (w: number, h: number, d: number, x: number, y: number, z: number, mat: THREE.Material) => {
-      const m = this.addMesh(this.rootGroup, new THREE.BoxGeometry(w, h, d), mat, x, y, z, false);
-      m.renderOrder = 3;
-      return m;
+    // Lush lawn strips hugging inside corners of the Lower & Upper Courtyard (matching Reference Image 2)
+    const addLawnStrip = (w: number, d: number, x: number, y: number, z: number) => {
+      const lawn = this.addMesh(this.rootGroup, new THREE.BoxGeometry(w, 0.08, d), this.foliageGreenMat, x, y, z, false);
+      lawn.receiveShadow = true;
     };
-    addInlay(95.2, 0.04, 0.8, 1600, center.y + 0.125, 1558, borderFrameMat);
-    addInlay(0.8, 0.04, 83.2, 1552, center.y + 0.125, 1600, borderFrameMat);
-    addInlay(0.8, 0.04, 83.2, 1648, center.y + 0.125, 1600, borderFrameMat);
-    addInlay(37.2, 0.04, 0.8, 1571, center.y + 0.125, 1642, borderFrameMat);
-    addInlay(37.2, 0.04, 0.8, 1629, center.y + 0.125, 1642, borderFrameMat);
+    addLawnStrip(22, 14, 1563, center.y + 0.12, 1601);
+    addLawnStrip(22, 14, 1639, center.y + 0.12, 1624);
+    addLawnStrip(18, 12, 1560, center.y + 1.03, 1561);
+    addLawnStrip(18, 12, 1640, center.y + 1.03, 1561);
 
-    for (const [mx, mz] of [
-      [1552, 1558],
-      [1648, 1558],
-      [1552, 1642],
-      [1648, 1642],
+    // Subtle sandstone pavers along Central Processional Axis & Crossway
+    this.addMesh(this.rootGroup, new THREE.BoxGeometry(12.5, 0.24, 56), this.stoneMat, 1600, center.y + 0.04, 1618, false);
+    this.addMesh(this.rootGroup, new THREE.BoxGeometry(88, 0.22, 7.5), this.stoneMat, 1600, center.y + 0.03, 1602, false);
+
+    // 4. RAISED ROYAL UPPER TERRACE (Y = 11.0, Z = 1555..1586) & STEPPED INTERIOR WATER CANAL (Z = 1589)
+    const upperTerrace = this.addMesh(
+      this.rootGroup,
+      new THREE.BoxGeometry(99, 1.0, 31.5),
+      this.creamStoneMat,
+      1600,
+      center.y + 0.5,
+      1570.5,
+      true
+    );
+    upperTerrace.receiveShadow = true;
+    // Upper Terrace front retaining wall trim
+    this.addMesh(this.rootGroup, new THREE.BoxGeometry(99.2, 0.22, 0.8), this.stoneMat, 1600, center.y + 0.98, 1586.3, false);
+
+    // Interior Water Canal dividing Upper Royal Terrace from Lower Courtyard (Z = 1589.2)
+    for (const [cx, cw] of [
+      [1571, 39],
+      [1629, 39],
     ]) {
+      this.addMesh(this.rootGroup, new THREE.BoxGeometry(cw, 0.18, 4.4), this.darkStoneMat, cx, center.y + 0.04, 1589.2, false);
+      const canalWater = this.addMesh(this.rootGroup, new THREE.BoxGeometry(cw - 0.8, 0.18, 3.6), this.moatWaterMat, cx, center.y + 0.16, 1589.2, false);
+      canalWater.renderOrder = 2;
+      // Stone canal border walls & decorative lantern piers
+      this.addMesh(this.rootGroup, new THREE.BoxGeometry(cw, 0.55, 0.5), this.creamStoneMat, cx, center.y + 0.35, 1591.4, true);
+    }
+
+    // Twin Arched Stone Footbridges across the Interior Canal (X = 1575 & X = 1625)
+    for (const bx of [1575, 1625]) {
+      this.addMesh(this.rootGroup, new THREE.BoxGeometry(5.6, 0.65, 6.2), this.creamStoneMat, bx, center.y + 0.72, 1589.2, true);
+      this.addMesh(this.rootGroup, new THREE.BoxGeometry(0.45, 0.85, 6.4), this.stoneMat, bx - 2.6, center.y + 1.2, 1589.2, true);
+      this.addMesh(this.rootGroup, new THREE.BoxGeometry(0.45, 0.85, 6.4), this.stoneMat, bx + 2.6, center.y + 1.2, 1589.2, true);
+      // Small brick bridge-gate piers matching Reference Image 2
+      this.addMesh(this.rootGroup, new THREE.BoxGeometry(1.1, 2.2, 1.1), this.brickMat, bx - 2.6, center.y + 1.8, 1591.8, true);
+      this.addMesh(this.rootGroup, new THREE.BoxGeometry(1.1, 2.2, 1.1), this.brickMat, bx + 2.6, center.y + 1.8, 1591.8, true);
+    }
+
+    // Central Grand Stone Staircase ascending from Lower Courtyard (Y=10) to Upper Terrace (Y=11)
+    for (let s = 0; s < 5; s++) {
       this.addMesh(
         this.rootGroup,
-        new THREE.CylinderGeometry(1.15, 1.35, 0.12, 8),
-        this.goldMat,
-        mx,
-        center.y + 0.14,
-        mz,
-        false
+        new THREE.BoxGeometry(14.0, 0.22, 1.2),
+        this.creamStoneMat,
+        1600,
+        center.y + 0.1 + s * 0.2,
+        1591.2 - s * 1.1,
+        true
       );
     }
+    this.addMesh(this.rootGroup, new THREE.BoxGeometry(0.9, 1.5, 6.5), this.creamStoneMat, 1592.7, center.y + 0.85, 1588.8, true);
+    this.addMesh(this.rootGroup, new THREE.BoxGeometry(0.9, 1.5, 6.5), this.creamStoneMat, 1607.3, center.y + 0.85, 1588.8, true);
 
-    // Central Golden Processional Avenue (North-South & East-West Crossways + Open Main Gate Road)
-    this.addMesh(
-      this.rootGroup,
-      new THREE.BoxGeometry(12.5, 0.36, 118),
-      this.stoneMat,
-      1600,
-      center.y - 0.02,
-      1624,
-      false
-    );
-    this.addMesh(
-      this.rootGroup,
-      new THREE.BoxGeometry(92, 0.36, 8.5),
-      this.stoneMat,
-      1600,
-      center.y - 0.02,
-      1598,
-      false
-    );
-
-    // Glowing Golden Leyline Inlays along the Imperial Avenue and out through the Main Gate
-    const leylineMat = new THREE.MeshBasicMaterial({
-      color: 0xfacc15,
-      transparent: true,
-      opacity: 0.78,
-      depthWrite: false,
-    });
-    addInlay(0.5, 0.06, 114, 1594.5, center.y + 0.17, 1624, leylineMat);
-    addInlay(0.5, 0.06, 114, 1605.5, center.y + 0.17, 1624, leylineMat);
-
-    // =========================================================================
-    // FORTIFIED PERIMETER WALL BORDER ENCLOSING ALL INSIDE BUILDINGS
-    // North: Z=1554, South: Z=1646, West: X=1548, East: X=1652
-    // =========================================================================
-    const wallHeight = 7.6;
-    const wallThick = 4.2;
-
-    // 1. North Rampart Wall (Z = 1554, X = 1548..1652 -> 104m wide)
-    this.addMesh(
-      this.rootGroup,
-      new THREE.BoxGeometry(104, wallHeight, wallThick),
-      this.stoneMat,
-      1600,
-      center.y + wallHeight / 2,
-      1554
-    );
-    this.addMesh(
-      this.rootGroup,
-      new THREE.BoxGeometry(104.4, 0.38, wallThick + 0.4),
-      this.goldMat,
-      1600,
-      center.y + wallHeight + 0.15,
-      1554
-    );
-
-    // 2. West Rampart Wall (X = 1548, Z = 1554..1646 -> 92m deep)
-    this.addMesh(
-      this.rootGroup,
-      new THREE.BoxGeometry(wallThick, wallHeight, 92),
-      this.stoneMat,
-      1548,
-      center.y + wallHeight / 2,
-      1600
-    );
-    this.addMesh(
-      this.rootGroup,
-      new THREE.BoxGeometry(wallThick + 0.4, 0.38, 92.4),
-      this.goldMat,
-      1548,
-      center.y + wallHeight + 0.15,
-      1600
-    );
-
-    // 3. East Rampart Wall (X = 1652, Z = 1554..1646 -> 92m deep)
-    this.addMesh(
-      this.rootGroup,
-      new THREE.BoxGeometry(wallThick, wallHeight, 92),
-      this.stoneMat,
-      1652,
-      center.y + wallHeight / 2,
-      1600
-    );
-    this.addMesh(
-      this.rootGroup,
-      new THREE.BoxGeometry(wallThick + 0.4, 0.38, 92.4),
-      this.goldMat,
-      1652,
-      center.y + wallHeight + 0.15,
-      1600
-    );
-
-    // 4. South Rampart Wall Left & Right Flanks (Z = 1646, leaving a 20m Main Gate opening at X = 1590..1610)
-    this.addMesh(
-      this.rootGroup,
-      new THREE.BoxGeometry(42, wallHeight, wallThick),
-      this.stoneMat,
-      1569,
-      center.y + wallHeight / 2,
-      1646
-    );
-    this.addMesh(
-      this.rootGroup,
-      new THREE.BoxGeometry(42.4, 0.38, wallThick + 0.4),
-      this.goldMat,
-      1569,
-      center.y + wallHeight + 0.15,
-      1646
-    );
-
-    this.addMesh(
-      this.rootGroup,
-      new THREE.BoxGeometry(42, wallHeight, wallThick),
-      this.stoneMat,
-      1631,
-      center.y + wallHeight / 2,
-      1646
-    );
-    this.addMesh(
-      this.rootGroup,
-      new THREE.BoxGeometry(42.4, 0.38, wallThick + 0.4),
-      this.goldMat,
-      1631,
-      center.y + wallHeight + 0.15,
-      1646
-    );
-
-    // Crenellated Battlements & Glowing Wall Braziers around North, South, West, East Walls
-    for (let x = 1554; x <= 1646; x += 6) {
-      // North Wall Battlements (Outer & Inner)
-      this.addMesh(this.rootGroup, new THREE.BoxGeometry(3.0, 1.4, 1.1), this.stoneMat, x, center.y + wallHeight + 0.85, 1552.4);
-      this.addMesh(this.rootGroup, new THREE.BoxGeometry(3.0, 1.1, 0.9), this.stoneMat, x, center.y + wallHeight + 0.7, 1555.6);
-      if (x % 18 === 0) {
-        this.addMesh(this.rootGroup, new THREE.SphereGeometry(0.42, 8, 8), this.lanternMat, x, center.y + wallHeight + 1.9, 1554);
-      }
-
-      // South Wall Battlements (skipping Main Gate opening X = 1588..1612)
-      if (x < 1587 || x > 1613) {
-        this.addMesh(this.rootGroup, new THREE.BoxGeometry(3.0, 1.4, 1.1), this.stoneMat, x, center.y + wallHeight + 0.85, 1647.6);
-        this.addMesh(this.rootGroup, new THREE.BoxGeometry(3.0, 1.1, 0.9), this.stoneMat, x, center.y + wallHeight + 0.7, 1644.4);
-      }
+    // 5. ARCHED STONE MOAT BRIDGE & 20-PLOT OUTER APPROACH DISTRICT (Z = 1648..1756)
+    // Arched Stone Moat Bridge spanning across the southern water moat (Z = 1648..1664)
+    this.addMesh(this.rootGroup, new THREE.BoxGeometry(12.2, 0.8, 17.5), this.creamStoneMat, 1600, center.y + 0.18, 1656, true);
+    this.addMesh(this.rootGroup, new THREE.BoxGeometry(0.85, 1.15, 17.8), this.stoneMat, 1593.9, center.y + 0.72, 1656, true);
+    this.addMesh(this.rootGroup, new THREE.BoxGeometry(0.85, 1.15, 17.8), this.stoneMat, 1606.1, center.y + 0.72, 1656, true);
+    for (const pz of [1649, 1656, 1663]) {
+      this.addMesh(this.rootGroup, new THREE.BoxGeometry(1.15, 1.65, 1.15), this.creamStoneMat, 1593.9, center.y + 1.0, pz, true);
+      this.addMesh(this.rootGroup, new THREE.BoxGeometry(1.15, 1.65, 1.15), this.creamStoneMat, 1606.1, center.y + 1.0, pz, true);
     }
 
-    for (let z = 1560; z <= 1640; z += 6) {
-      // West Wall Battlements
-      this.addMesh(this.rootGroup, new THREE.BoxGeometry(1.1, 1.4, 3.0), this.stoneMat, 1546.4, center.y + wallHeight + 0.85, z);
-      this.addMesh(this.rootGroup, new THREE.BoxGeometry(0.9, 1.1, 3.0), this.stoneMat, 1549.6, center.y + wallHeight + 0.7, z);
-      // East Wall Battlements
-      this.addMesh(this.rootGroup, new THREE.BoxGeometry(1.1, 1.4, 3.0), this.stoneMat, 1653.6, center.y + wallHeight + 0.85, z);
-      this.addMesh(this.rootGroup, new THREE.BoxGeometry(0.9, 1.1, 3.0), this.stoneMat, 1650.4, center.y + wallHeight + 0.7, z);
+    // Main Dirt & Stone Outer Approach Road south of the Moat Bridge (Z = 1664..1762)
+    const outerRoad = this.addMesh(
+      this.rootGroup,
+      new THREE.BoxGeometry(13.5, 0.16, 98),
+      this.dirtRoadMat,
+      1600,
+      center.y - 0.01,
+      1713,
+      false
+    );
+    outerRoad.receiveShadow = true;
+    this.addMesh(this.rootGroup, new THREE.BoxGeometry(6.8, 0.18, 96), this.creamStoneMat, 1600, center.y + 0.01, 1713, false);
 
-      if (z % 18 === 0) {
-        this.addMesh(this.rootGroup, new THREE.SphereGeometry(0.42, 8, 8), this.lanternMat, 1548, center.y + wallHeight + 1.9, z);
-        this.addMesh(this.rootGroup, new THREE.SphereGeometry(0.42, 8, 8), this.lanternMat, 1652, center.y + wallHeight + 1.9, z);
-      }
+    // West & East Organized Outer District Aprons (hosting the 20 buildable areas: Z = 1668..1748)
+    const westOuterApron = this.addMesh(
+      this.rootGroup,
+      new THREE.BoxGeometry(38.5, 0.18, 82),
+      this.dirtRoadMat,
+      1569,
+      center.y - 0.02,
+      1708,
+      false
+    );
+    westOuterApron.receiveShadow = true;
+    const eastOuterApron = this.addMesh(
+      this.rootGroup,
+      new THREE.BoxGeometry(38.5, 0.18, 82),
+      this.dirtRoadMat,
+      1631,
+      center.y - 0.02,
+      1708,
+      false
+    );
+    eastOuterApron.receiveShadow = true;
+
+    // Cross-lanes connecting every row of the 20 outer building areas to the main road
+    for (const rowZ of [1676, 1692, 1708, 1724, 1740]) {
+      this.addMesh(this.rootGroup, new THREE.BoxGeometry(86, 0.15, 3.6), this.stoneMat, 1600, center.y + 0.0, rowZ, false);
     }
 
-    // Six Perimeter Himalayan Pagoda Bastion Towers (4 Corners + 2 Mid-Wall Side Towers)
+    // 6. TERRACOTTA-BRICK CRENELLATED PERIMETER WALLS (Strictly Upright & Straight)
+    const wallHeight = 7.4;
+    const wallThick = 4.0;
+
+    // North Brick Rampart (Z = 1554, X = 1548..1652)
+    this.addMesh(this.rootGroup, new THREE.BoxGeometry(104, wallHeight, wallThick), this.brickMat, 1600, center.y + wallHeight / 2, 1554);
+    this.addMesh(this.rootGroup, new THREE.BoxGeometry(104.6, 0.42, wallThick + 0.5), this.creamStoneMat, 1600, center.y + wallHeight + 0.15, 1554);
+
+    // West Brick Rampart (X = 1548, Z = 1554..1646)
+    this.addMesh(this.rootGroup, new THREE.BoxGeometry(wallThick, wallHeight, 92), this.brickMat, 1548, center.y + wallHeight / 2, 1600);
+    this.addMesh(this.rootGroup, new THREE.BoxGeometry(wallThick + 0.5, 0.42, 92.6), this.creamStoneMat, 1548, center.y + wallHeight + 0.15, 1600);
+
+    // East Brick Rampart (X = 1652, Z = 1554..1646)
+    this.addMesh(this.rootGroup, new THREE.BoxGeometry(wallThick, wallHeight, 92), this.brickMat, 1652, center.y + wallHeight / 2, 1600);
+    this.addMesh(this.rootGroup, new THREE.BoxGeometry(wallThick + 0.5, 0.42, 92.6), this.creamStoneMat, 1652, center.y + wallHeight + 0.15, 1600);
+
+    // South Brick Rampart Flanks (Z = 1646, leaving 18m Main Gatehouse opening X = 1591..1609)
+    this.addMesh(this.rootGroup, new THREE.BoxGeometry(43, wallHeight, wallThick), this.brickMat, 1569.5, center.y + wallHeight / 2, 1646);
+    this.addMesh(this.rootGroup, new THREE.BoxGeometry(43.4, 0.42, wallThick + 0.5), this.creamStoneMat, 1569.5, center.y + wallHeight + 0.15, 1646);
+
+    this.addMesh(this.rootGroup, new THREE.BoxGeometry(43, wallHeight, wallThick), this.brickMat, 1630.5, center.y + wallHeight / 2, 1646);
+    this.addMesh(this.rootGroup, new THREE.BoxGeometry(43.4, 0.42, wallThick + 0.5), this.creamStoneMat, 1630.5, center.y + wallHeight + 0.15, 1646);
+
+    // Brick & Sandstone Battlements
+    for (let x = 1554; x <= 1646; x += 5.5) {
+      this.addMesh(this.rootGroup, new THREE.BoxGeometry(2.8, 1.35, 1.0), this.brickMat, x, center.y + wallHeight + 0.82, 1552.4);
+      this.addMesh(this.rootGroup, new THREE.BoxGeometry(2.9, 0.25, 1.15), this.creamStoneMat, x, center.y + wallHeight + 1.55, 1552.4);
+      if (x < 1588 || x > 1612) {
+        this.addMesh(this.rootGroup, new THREE.BoxGeometry(2.8, 1.35, 1.0), this.brickMat, x, center.y + wallHeight + 0.82, 1647.6);
+        this.addMesh(this.rootGroup, new THREE.BoxGeometry(2.9, 0.25, 1.15), this.creamStoneMat, x, center.y + wallHeight + 1.55, 1647.6);
+      }
+    }
+    for (let z = 1560; z <= 1640; z += 5.5) {
+      this.addMesh(this.rootGroup, new THREE.BoxGeometry(1.0, 1.35, 2.8), this.brickMat, 1546.4, center.y + wallHeight + 0.82, z);
+      this.addMesh(this.rootGroup, new THREE.BoxGeometry(1.15, 0.25, 2.9), this.creamStoneMat, 1546.4, center.y + wallHeight + 1.55, z);
+      this.addMesh(this.rootGroup, new THREE.BoxGeometry(1.0, 1.35, 2.8), this.brickMat, 1653.6, center.y + wallHeight + 0.82, z);
+      this.addMesh(this.rootGroup, new THREE.BoxGeometry(1.15, 0.25, 2.9), this.creamStoneMat, 1653.6, center.y + wallHeight + 1.55, z);
+    }
+
+    // Perimeter Square Terracotta-Brick Bastion Towers (NW, NE, SW, Mid-W, Mid-E — SE corner [1652,1644] is interactive plot-6 Watch Tower!)
     const bastionCoords: Array<[number, number]> = [
       [1548, 1554],
       [1652, 1554],
       [1548, 1646],
-      [1652, 1646],
       [1548, 1600],
       [1652, 1600],
     ];
@@ -865,123 +1439,103 @@ export class InsideKingdom3D {
       const cGroup = new THREE.Group();
       cGroup.position.set(cx, center.y, cz);
       const towerShadow = createFlatContactShadow({
-        width: 15.6,
-        depth: 15.6,
+        width: 13.5,
+        depth: 13.5,
         y: 0.09,
         material: this.radialShadowMat,
-        shiftAmount: 1.45,
+        shiftAmount: 1.3,
         renderOrder: 2,
       });
       cGroup.add(towerShadow.mesh);
       this.contactShadowEntries.push(towerShadow.entry);
 
-      this.addMesh(cGroup, new THREE.CylinderGeometry(5.7, 6.3, 0.75, 8), this.darkStoneMat, 0, 0.35, 0);
-      this.addMesh(cGroup, new THREE.CylinderGeometry(4.5, 5.4, 11.5, 8), this.stoneMat, 0, 5.75, 0);
-      this.addMesh(cGroup, new THREE.ConeGeometry(6.6, 3.8, 8), this.crimsonRoofMat, 0, 12.8, 0);
-      this.addMesh(cGroup, new THREE.CylinderGeometry(3.0, 3.4, 3.0, 8), this.woodMat, 0, 15.0, 0);
-      this.addMesh(cGroup, new THREE.ConeGeometry(4.9, 3.0, 8), this.roofMat, 0, 17.4, 0);
-      this.addMesh(cGroup, new THREE.CylinderGeometry(0.2, 0.55, 2.8, 8), this.goldMat, 0, 19.6, 0);
-      this.addMesh(cGroup, new THREE.SphereGeometry(0.5, 8, 8), this.lanternMat, 0, 21.2, 0);
+      this.addMesh(cGroup, new THREE.BoxGeometry(8.6, 1.1, 8.6), this.creamStoneMat, 0, 0.55, 0);
+      this.addMesh(cGroup, new THREE.BoxGeometry(7.2, 10.0, 7.2), this.brickMat, 0, 5.5, 0);
+      this.addMesh(cGroup, new THREE.BoxGeometry(7.8, 0.5, 7.8), this.darkWoodMat, 0, 10.6, 0);
+      this.addMesh(cGroup, new THREE.BoxGeometry(5.6, 2.5, 5.6), this.darkWoodMat, 0, 12.1, 0);
+      const bRoof = this.addMesh(cGroup, new THREE.ConeGeometry(5.8, 2.9, 4), this.terracottaRoofMat, 0, 14.5, 0);
+      bRoof.rotation.y = Math.PI / 4;
+      this.addMesh(cGroup, new THREE.CylinderGeometry(0.16, 0.42, 1.8, 8), this.goldMat, 0, 16.5, 0);
       this.rootGroup.add(cGroup);
     }
 
-    // Southern Imperial Main Gatehouse Archway (Z = 1646, X = 1600)
+    // 7. SOUTHERN WALL GATEHOUSE PORTAL & ANIMATED WROUGHT-IRON PORTCULLIS (Z = 1646)
     const gateGroup = new THREE.Group();
     gateGroup.position.set(1600, center.y, 1646);
-    const gateShadow = createFlatContactShadow({
-      width: 32,
-      depth: 14,
-      y: 0.14,
-      material: this.octagonalShadowMat,
-      shiftAmount: 1.35,
-      renderOrder: 2,
-    });
-    gateGroup.add(gateShadow.mesh);
-    this.contactShadowEntries.push(gateShadow.entry);
+    this.addMesh(gateGroup, new THREE.BoxGeometry(5.2, 11.4, 5.8), this.brickMat, -9.2, 5.7, 0);
+    this.addMesh(gateGroup, new THREE.BoxGeometry(5.2, 11.4, 5.8), this.brickMat, 9.2, 5.7, 0);
+    this.addMesh(gateGroup, new THREE.BoxGeometry(5.8, 0.5, 6.4), this.creamStoneMat, -9.2, 11.6, 0);
+    this.addMesh(gateGroup, new THREE.BoxGeometry(5.8, 0.5, 6.4), this.creamStoneMat, 9.2, 11.6, 0);
 
-    this.addMesh(gateGroup, new THREE.BoxGeometry(6.0, 12.0, 6.2), this.stoneMat, -10.5, 6.0, 0);
-    this.addMesh(gateGroup, new THREE.BoxGeometry(6.0, 12.0, 6.2), this.stoneMat, 10.5, 6.0, 0);
-    // Overhead Pagoda Bridge Arch
-    this.addMesh(gateGroup, new THREE.BoxGeometry(27, 3.4, 5.8), this.woodMat, 0, 12.2, 0);
-    this.addMesh(gateGroup, new THREE.ConeGeometry(18, 4.2, 4), this.crimsonRoofMat, 0, 15.8, 0).rotation.y =
-      Math.PI / 4;
-    this.addMesh(gateGroup, new THREE.BoxGeometry(25, 0.5, 6.2), this.goldMat, 0, 13.8, 0);
-    // Twin Dragon Banners flanking the Main Gate
-    const bLeft = this.addMesh(gateGroup, new THREE.PlaneGeometry(2.0, 5.2), this.bannerMat, -9.8, 7.6, 3.3);
-    bLeft.userData = { isDragonBanner: true, phase: 0.4 };
-    const bRight = this.addMesh(gateGroup, new THREE.PlaneGeometry(2.0, 5.2), this.bannerMat, 9.8, 7.6, 3.3);
-    bRight.userData = { isDragonBanner: true, phase: 1.9 };
-
-    // Ceremonial Stone Lantern Pillars lining the open Main Gate Road (Z = 1654..1677)
-    for (const gz of [1655, 1666, 1677]) {
-      for (const gx of [-8.2, 8.2]) {
-        this.addMesh(gateGroup, new THREE.CylinderGeometry(0.45, 0.65, 2.4, 6), this.stoneMat, gx, 1.2, gz - 1646);
-        this.addMesh(gateGroup, new THREE.SphereGeometry(0.42, 8, 8), this.lanternMat, gx, 2.65, gz - 1646);
-        this.addMesh(gateGroup, new THREE.ConeGeometry(0.95, 0.7, 6), this.goldMat, gx, 3.25, gz - 1646);
-      }
+    // Twin Gatehouse Pagoda Turrets flanking the Archway
+    for (const gx of [-9.2, 9.2]) {
+      this.addMesh(gateGroup, new THREE.BoxGeometry(4.2, 2.4, 4.2), this.darkWoodMat, gx, 13.0, 0);
+      const tRoof = this.addMesh(gateGroup, new THREE.ConeGeometry(4.2, 2.2, 4), this.terracottaRoofMat, gx, 15.1, 0);
+      tRoof.rotation.y = Math.PI / 4;
+      this.addMesh(gateGroup, new THREE.CylinderGeometry(0.12, 0.3, 1.3, 8), this.goldMat, gx, 16.6, 0);
     }
+    // Overhead Brick Lintels connecting the Gate Towers
+    this.addMesh(gateGroup, new THREE.BoxGeometry(14.5, 2.8, 5.0), this.brickMat, 0, 10.2, 0);
+    this.addMesh(gateGroup, new THREE.BoxGeometry(15.2, 0.45, 5.5), this.creamStoneMat, 0, 11.8, 0);
+
+    // Animated Wrought-Iron & Brass-Studded Portcullis Gate
+    const portcullis = new THREE.Group();
+    const ironMat = new THREE.MeshStandardMaterial({
+      color: 0x1e293b,
+      roughness: 0.42,
+      metalness: 0.82,
+    });
+    const spikeGeo = new THREE.ConeGeometry(0.22, 0.7, 6);
+    spikeGeo.rotateX(Math.PI);
+    const barGeo = new THREE.CylinderGeometry(0.16, 0.16, 8.4, 8);
+    for (let bx = -5.6; bx <= 5.61; bx += 1.4) {
+      this.addMesh(portcullis, barGeo, ironMat, bx, 4.6, 0, true);
+      this.addMesh(portcullis, spikeGeo, this.goldMat, bx, 0.25, 0, false);
+    }
+    const crossBeamGeo = new THREE.BoxGeometry(12.8, 0.38, 0.38);
+    for (const cy of [1.6, 4.4, 7.2]) {
+      this.addMesh(portcullis, crossBeamGeo, ironMat, 0, cy, 0, true);
+    }
+    gateGroup.add(portcullis);
+    this.gatePortcullisGroup = portcullis;
     this.rootGroup.add(gateGroup);
 
-    // Build Lush 3D Forest & Bushes surrounding the Wall Border (Except Main Gate!)
+    // Build Lush 3D Forest & Bushes outside the Water Moat & inside Courtyard Lawn Edges
     this.initSurroundingForestAndBushes(center.y);
   }
 
   /**
-   * 1B. Procedural 3D Forest Trees & Lush Bushes surrounding the Citadel Wall Border (Except Main Gate)
+   * 1B. Procedural 3D Forest Trees & Lush Bushes around the Moat & Courtyard Lawns
    */
   private initSurroundingForestAndBushes(baseY: number) {
     const forestGroup = new THREE.Group();
 
-    const trunkMat = new THREE.MeshStandardMaterial({
-      color: 0x4a2e1b,
-      roughness: 0.9,
-      metalness: 0.05,
-    });
-    const pineDarkMat = new THREE.MeshStandardMaterial({
-      color: 0x14532d,
-      roughness: 0.78,
-      metalness: 0.05,
-    });
-    const pineMidMat = new THREE.MeshStandardMaterial({
-      color: 0x166534,
-      roughness: 0.75,
-      metalness: 0.06,
-    });
-    const pineBrightMat = new THREE.MeshStandardMaterial({
-      color: 0x15803d,
-      roughness: 0.72,
-      metalness: 0.06,
-    });
-    const bushDarkMat = new THREE.MeshStandardMaterial({
-      color: 0x1e6b34,
-      roughness: 0.8,
-      metalness: 0.04,
-    });
-    const bushLightMat = new THREE.MeshStandardMaterial({
-      color: 0x22c55e,
-      roughness: 0.76,
-      metalness: 0.05,
-    });
-    const blossomMat = new THREE.MeshStandardMaterial({
-      color: 0xf43f5e,
-      roughness: 0.6,
-      emissive: 0x881337,
-      emissiveIntensity: 0.2,
-    });
+    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x4a2e1b, roughness: 0.9, metalness: 0.05 });
+    const pineDarkMat = new THREE.MeshStandardMaterial({ color: 0x14532d, roughness: 0.78, metalness: 0.05 });
+    const pineMidMat = new THREE.MeshStandardMaterial({ color: 0x166534, roughness: 0.75, metalness: 0.06 });
+    const pineBrightMat = new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.72, metalness: 0.06 });
+    const bushDarkMat = new THREE.MeshStandardMaterial({ color: 0x2d7a36, roughness: 0.8, metalness: 0.04 });
+    const bushLightMat = new THREE.MeshStandardMaterial({ color: 0x4ca647, roughness: 0.76, metalness: 0.05 });
+    const mapleCrimsonMat = new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.72, metalness: 0.04 });
+    const mapleOrangeMat = new THREE.MeshStandardMaterial({ color: 0xea580c, roughness: 0.72, metalness: 0.04 });
 
     const trunkGeo = new THREE.CylinderGeometry(0.42, 0.72, 3.2, 7);
     const coneBotGeo = new THREE.ConeGeometry(3.2, 4.4, 7);
     const coneMidGeo = new THREE.ConeGeometry(2.5, 3.8, 7);
     const coneTopGeo = new THREE.ConeGeometry(1.7, 3.2, 7);
 
-    const bushCenterGeo = new THREE.DodecahedronGeometry(1.35, 1);
-    const bushSideGeo = new THREE.DodecahedronGeometry(0.95, 1);
-    const flowerGeo = new THREE.SphereGeometry(0.26, 6, 6);
+    const mapleTrunkGeo = new THREE.CylinderGeometry(0.32, 0.56, 3.4, 7);
+    const mapleMainGeo = new THREE.DodecahedronGeometry(2.35, 1);
+    const mapleSideGeo = new THREE.DodecahedronGeometry(1.65, 1);
+    const mapleTopGeo = new THREE.DodecahedronGeometry(1.45, 1);
 
+    const bushCenterGeo = new THREE.DodecahedronGeometry(1.3, 1);
+    const bushSideGeo = new THREE.DodecahedronGeometry(0.92, 1);
     const pineShadowGeo = new THREE.PlaneGeometry(6.8, 6.8);
-    const spawnPineTree = (x: number, z: number, scale: number, seed: number) => {
+
+    const spawnPineTree = (x: number, z: number, scale: number, seed: number, yBase = baseY) => {
       const tree = new THREE.Group();
-      tree.position.set(x, baseY, z);
+      tree.position.set(x, yBase, z);
       tree.scale.setScalar(scale);
       tree.rotation.y = (seed * 1.7) % (Math.PI * 2);
 
@@ -989,8 +1543,6 @@ export class InsideKingdom3D {
       const pShadow = new THREE.Mesh(pineShadowGeo, this.radialShadowMat);
       pShadow.rotation.x = -Math.PI / 2;
       pShadow.position.y = 0.04;
-      pShadow.castShadow = false;
-      pShadow.receiveShadow = false;
       pShadow.renderOrder = 2;
       tree.add(pShadow);
 
@@ -1001,111 +1553,103 @@ export class InsideKingdom3D {
       forestGroup.add(tree);
     };
 
-    const spawnBushCluster = (x: number, z: number, scale: number, seed: number) => {
+    const maplePalette = [mapleCrimsonMat, mapleOrangeMat];
+    const spawnMapleTree = (x: number, z: number, scale: number, seed: number, yBase = baseY) => {
+      const tree = new THREE.Group();
+      tree.position.set(x, yBase, z);
+      tree.scale.setScalar(scale);
+      tree.rotation.y = (seed * 2.17) % (Math.PI * 2);
+
+      const pShadow = new THREE.Mesh(pineShadowGeo, this.radialShadowMat);
+      pShadow.rotation.x = -Math.PI / 2;
+      pShadow.position.y = 0.04;
+      pShadow.renderOrder = 2;
+      tree.add(pShadow);
+
+      this.addMesh(tree, mapleTrunkGeo, trunkMat, 0, 1.7, 0, true);
+      const canopy = new THREE.Group();
+      canopy.position.set(0, 3.1, 0);
+      canopy.userData = { isMapleCanopy: true, phase: seed * 0.73, baseRotZ: 0 };
+
+      const mainMat = maplePalette[seed % maplePalette.length];
+      const mainCrown = this.addMesh(canopy, mapleMainGeo, mainMat, 0, 1.4, 0, true);
+      mainCrown.scale.set(1.12, 0.88, 1.05);
+      this.addMesh(canopy, mapleSideGeo, maplePalette[(seed + 1) % 2], -1.25, 0.95, 0.65, true);
+      this.addMesh(canopy, mapleSideGeo, mainMat, 1.2, 1.05, -0.55, true);
+      this.addMesh(canopy, mapleTopGeo, mainMat, 0.15, 2.7, 0.1, true);
+      tree.add(canopy);
+      forestGroup.add(tree);
+    };
+
+    const spawnBushCluster = (x: number, z: number, scale: number, seed: number, yBase = baseY) => {
       const bush = new THREE.Group();
-      bush.position.set(x, baseY, z);
-      bush.scale.set(scale * 1.15, scale * 0.82, scale * 1.15);
+      bush.position.set(x, yBase, z);
+      bush.scale.set(scale * 1.12, scale * 0.82, scale * 1.12);
       bush.rotation.y = (seed * 2.3) % (Math.PI * 2);
 
       const bMat = seed % 2 === 0 ? bushDarkMat : bushLightMat;
       this.addMesh(bush, bushCenterGeo, bMat, 0, 0.9, 0, true);
       this.addMesh(bush, bushSideGeo, bushDarkMat, -0.95, 0.65, 0.35, true);
       this.addMesh(bush, bushSideGeo, bushLightMat, 0.9, 0.65, -0.3, true);
-      this.addMesh(bush, bushSideGeo, bMat, 0.15, 0.6, 0.85, true);
-
-      // Himalayan rhododendron blossoms on every 3rd bush
-      if (seed % 3 === 0) {
-        this.addMesh(bush, flowerGeo, blossomMat, -0.4, 1.55, 0.45, false);
-        this.addMesh(bush, flowerGeo, blossomMat, 0.55, 1.35, -0.25, false);
-      }
       forestGroup.add(bush);
     };
 
-    // Helper: returns true if (x, z) falls inside the open Southern Main Gate corridor
-    const isMainGateCorridor = (x: number, z: number): boolean => {
-      return z > 1638 && x > 1582 && x < 1618;
-    };
-
-    // 1. INNER WALL BORDER BUSHES (Tucked neatly along the inside base of North, West, East, and South-Flank walls)
     let seed = 1;
-    // Inner North Wall Bushes (Z = 1557.2)
-    for (let x = 1555; x <= 1645; x += 5.5) {
-      if (Math.abs(x - 1600) < 13) continue; // Keep area behind Imperial Keep tidy
-      spawnBushCluster(x, 1557.2, 0.72 + (seed % 3) * 0.08, seed++);
-    }
-    // Inner West & East Wall Bushes (X = 1551.2 and X = 1648.8)
-    for (let z = 1561; z <= 1639; z += 5.5) {
-      if (Math.abs(z - 1598) < 5.5) continue; // Skip East-West avenue
-      spawnBushCluster(1551.2, z, 0.72 + (seed % 3) * 0.08, seed++);
-      spawnBushCluster(1648.8, z, 0.72 + (seed % 3) * 0.08, seed++);
-    }
-    // Inner South Wall Bushes (Z = 1642.8, skipping Main Gate X = 1582..1618)
-    for (let x = 1555; x <= 1645; x += 5.5) {
-      if (isMainGateCorridor(x, 1643)) continue;
-      spawnBushCluster(x, 1642.8, 0.74, seed++);
-    }
-
-    // 2. OUTER WALL BORDER BUSHES (Hugging the outside foot of the North, West, East, and South-Flank walls)
-    // Outer North Wall Hedge & Shrubs (Z = 1549.5 & Z = 1546.5)
-    for (let x = 1542; x <= 1658; x += 4.5) {
-      spawnBushCluster(x + ((seed % 3) - 1) * 0.6, 1549.4, 0.95 + (seed % 4) * 0.12, seed++);
-      if (seed % 2 === 0) {
-        spawnBushCluster(x, 1545.8, 0.85, seed++);
-      }
-    }
-    // Outer West & East Wall Hedge & Shrubs (X = 1543.4 and X = 1656.6)
-    for (let z = 1548; z <= 1652; z += 4.5) {
-      spawnBushCluster(1543.4, z + ((seed % 3) - 1) * 0.6, 0.95 + (seed % 4) * 0.12, seed++);
-      spawnBushCluster(1656.6, z + ((seed % 3) - 1) * 0.6, 0.95 + (seed % 4) * 0.12, seed++);
-    }
-    // Outer South Wall Hedge & Shrubs (Z = 1650.6, strictly skipping Main Gate X = 1582..1618!)
-    for (let x = 1542; x <= 1658; x += 4.5) {
-      if (isMainGateCorridor(x, 1651)) continue;
-      spawnBushCluster(x + ((seed % 3) - 1) * 0.5, 1650.6, 0.98 + (seed % 3) * 0.12, seed++);
-      if (seed % 2 === 0) {
-        spawnBushCluster(x, 1654.2, 0.86, seed++);
-      }
+    // Curated Courtyard Shrubs matching Reference Image 2 (Upper Terrace corners & Lower Courtyard greens)
+    const courtyardBushes: Array<[number, number, number, number]> = [
+      [1556, 1561, 0.82, baseY + 1.0],
+      [1564, 1559, 0.7, baseY + 1.0],
+      [1644, 1561, 0.82, baseY + 1.0],
+      [1636, 1559, 0.7, baseY + 1.0],
+      [1556, 1599, 0.8, baseY],
+      [1561, 1612, 0.72, baseY],
+      [1645, 1618, 0.84, baseY],
+      [1641, 1631, 0.76, baseY],
+      [1556, 1639, 0.74, baseY],
+      [1586, 1639, 0.68, baseY],
+      [1626, 1639, 0.72, baseY],
+    ];
+    for (const [bx, bz, bs, by] of courtyardBushes) {
+      spawnBushCluster(bx, bz, bs, seed++, by);
     }
 
-    // 3. DENSE 3D SURROUNDING HIMALAYAN FOREST BELT (North, West, East, and South-Flanks — Except Main Gate!)
-    // North Forest Belt (Z = 1528..1545, X = 1526..1674)
-    for (let z = 1530; z <= 1545; z += 6.5) {
-      for (let x = 1528; x <= 1672; x += 7.0) {
-        const jitterX = ((seed * 37) % 5) - 2.5;
-        const jitterZ = ((seed * 19) % 4) - 2.0;
-        const scale = 0.92 + ((seed * 13) % 7) * 0.11;
-        spawnPineTree(x + jitterX, z + jitterZ, scale, seed++);
-      }
+    // Outer Moat Embankment Shrubs & Rocks (outside water moat: X<1532, X>1668, Z<1538)
+    for (let x = 1528; x <= 1672; x += 6.5) {
+      spawnBushCluster(x, 1534, 0.92, seed++);
+    }
+    for (let z = 1542; z <= 1656; z += 7.0) {
+      spawnBushCluster(1527, z, 0.92, seed++);
+      spawnBushCluster(1673, z, 0.92, seed++);
     }
 
-    // West Forest Belt (X = 1524..1541, Z = 1548..1666)
-    for (let x = 1525; x <= 1540; x += 6.5) {
-      for (let z = 1548; z <= 1666; z += 7.0) {
-        const jitterX = ((seed * 29) % 4) - 2.0;
-        const jitterZ = ((seed * 41) % 5) - 2.5;
-        const scale = 0.95 + ((seed * 17) % 6) * 0.11;
-        spawnPineTree(x + jitterX, z + jitterZ, scale, seed++);
+    // Surrounding Highland Forest Belt cleanly framing the Moated Citadel & 20 Outer Plots
+    for (let z = 1516; z <= 1529; z += 7.5) {
+      for (let x = 1514; x <= 1686; x += 8.0) {
+        const tx = x + (((seed * 31) % 4) - 2.0);
+        const tz = z + (((seed * 19) % 4) - 2.0);
+        if (seed % 5 === 0) {
+          spawnMapleTree(tx, tz, 0.92, seed++);
+        } else {
+          spawnPineTree(tx, tz, 0.96, seed++);
+        }
       }
     }
-
-    // East Forest Belt (X = 1659..1675, Z = 1548..1666)
-    for (let x = 1659; x <= 1674; x += 6.5) {
-      for (let z = 1548; z <= 1666; z += 7.0) {
-        const jitterX = ((seed * 31) % 4) - 2.0;
-        const jitterZ = ((seed * 23) % 5) - 2.5;
-        const scale = 0.95 + ((seed * 19) % 6) * 0.11;
-        spawnPineTree(x + jitterX, z + jitterZ, scale, seed++);
+    for (let z = 1536; z <= 1748; z += 8.2) {
+      for (const tx of [1515, 1522, 1678, 1685]) {
+        const jz = z + (((seed * 23) % 4) - 2.0);
+        if (seed % 4 === 0) {
+          spawnMapleTree(tx, jz, 0.9, seed++);
+        } else {
+          spawnPineTree(tx, jz, 0.95, seed++);
+        }
       }
     }
-
-    // South-West & South-East Forest Flanks (Z = 1653..1670, strictly excluding Main Gate X = 1582..1618!)
-    for (let z = 1654; z <= 1669; z += 6.5) {
-      for (let x = 1532; x <= 1668; x += 7.0) {
-        const tx = x + (((seed * 17) % 4) - 2.0);
-        const tz = z + (((seed * 29) % 4) - 2.0);
-        if (isMainGateCorridor(tx, tz)) continue;
-        const scale = 0.9 + ((seed * 11) % 6) * 0.11;
-        spawnPineTree(tx, tz, scale, seed++);
+    for (let x = 1524; x <= 1676; x += 8.5) {
+      if (x > 1584 && x < 1616) continue;
+      if (seed % 4 === 1) {
+        spawnMapleTree(x, 1756, 0.92, seed++);
+      } else {
+        spawnPineTree(x, 1756, 0.96, seed++);
       }
     }
 
@@ -1113,76 +1657,86 @@ export class InsideKingdom3D {
   }
 
   /**
-   * 2. Build the Central Emperor's Imperial Pagoda Keep at (1600, 10.0, 1569)
+   * 2. Build 1) Royal Castle (Durbar) on the Upper Terrace at (1600, 11.0, 1569)
+   * Strictly upright & straight terracotta-brick Newari palace matching Reference Images 1 & 2.
    */
   private initCentralImperialKeep() {
-    this.keepGroup.position.set(1600, 10.0, 1569);
+    this.keepGroup.position.set(1600, 11.0, 1569);
     this.keepGroup.userData = { insidePlotId: 'keep' };
 
     const keepShadow = createFlatContactShadow({
-      width: 29,
-      depth: 25,
-      y: 0.14,
+      width: 28,
+      depth: 24,
+      y: 0.1,
       material: this.octagonalShadowMat,
-      shiftAmount: 1.9,
+      shiftAmount: 1.7,
       renderOrder: 2,
     });
     this.keepGroup.add(keepShadow.mesh);
     this.contactShadowEntries.push(keepShadow.entry);
+    this.keepGroup.add(this.keepBodyGroup);
 
-    // Stepped Imperial Marble & Granite Terrace Plinth
-    this.addMesh(this.keepGroup, new THREE.BoxGeometry(22, 2.2, 18), this.stoneMat, 0, 1.1, 0);
-    this.addMesh(this.keepGroup, new THREE.BoxGeometry(22.6, 0.35, 18.6), this.goldMat, 0, 2.25, 0);
-    this.addMesh(this.keepGroup, new THREE.BoxGeometry(17.5, 4.5, 14.5), this.whiteStuccoMat, 0, 4.45, 0);
+    // Stepped Cream-Stone Terrace Plinth & Twin Red-Gold Stair Runners
+    this.addMesh(this.keepBodyGroup, new THREE.BoxGeometry(22.5, 0.9, 17.5), this.creamStoneMat, 0, 0.45, 0);
+    this.addMesh(this.keepBodyGroup, new THREE.BoxGeometry(19.2, 0.7, 14.5), this.creamStoneMat, 0, 1.25, 0);
+    this.addMesh(this.keepBodyGroup, new THREE.BoxGeometry(1.75, 0.14, 3.6), this.carpetMat, -3.5, 0.85, 8.2);
+    this.addMesh(this.keepBodyGroup, new THREE.BoxGeometry(1.75, 0.14, 3.6), this.carpetMat, 3.5, 0.85, 8.2);
 
-    // Tier 1 Crimson-Gold Eaves
-    const roof1 = this.addMesh(this.keepGroup, new THREE.ConeGeometry(14.5, 3.6, 4), this.crimsonRoofMat, 0, 8.2, 0);
+    // Central Terracotta-Brick Palace Core (Tier 1..3)
+    this.addMesh(this.keepBodyGroup, new THREE.BoxGeometry(15.6, 3.8, 12.2), this.brickMat, 0, 3.5, 0);
+    this.addMesh(this.keepBodyGroup, new THREE.BoxGeometry(16.2, 0.3, 12.8), this.darkWoodMat, 0, 5.5, 0);
+    const roof1 = this.addMesh(this.keepBodyGroup, new THREE.ConeGeometry(12.2, 2.7, 4), this.terracottaRoofMat, 0, 6.9, 0);
     roof1.rotation.y = Math.PI / 4;
-    this.addMesh(this.keepGroup, new THREE.BoxGeometry(18.5, 0.35, 18.5), this.goldMat, 0, 6.6, 0);
 
-    // Tier 2 Royal Timber Hall
-    this.addMesh(this.keepGroup, new THREE.BoxGeometry(12.5, 3.8, 10.5), this.woodMat, 0, 11.2, 0);
-    const roof2 = this.addMesh(this.keepGroup, new THREE.ConeGeometry(10.8, 3.2, 4), this.crimsonRoofMat, 0, 14.4, 0);
+    // Tier 2 Central Durbar Pavilion
+    this.addMesh(this.keepBodyGroup, new THREE.BoxGeometry(10.6, 3.3, 8.6), this.brickMat, 0, 9.2, 0);
+    const roof2 = this.addMesh(this.keepBodyGroup, new THREE.ConeGeometry(8.6, 2.4, 4), this.terracottaRoofMat, 0, 12.0, 0);
     roof2.rotation.y = Math.PI / 4;
 
-    // Tier 3 Golden Dragon Throne Pavilion
-    this.addMesh(this.keepGroup, new THREE.BoxGeometry(8.2, 3.2, 7.2), this.woodMat, 0, 17.0, 0);
-    const roof3 = this.addMesh(this.keepGroup, new THREE.ConeGeometry(7.6, 3.0, 4), this.goldMat, 0, 19.8, 0);
+    // Tier 3 Golden Spire Pavilion
+    this.addMesh(this.keepBodyGroup, new THREE.BoxGeometry(6.4, 2.6, 5.4), this.brickMat, 0, 14.2, 0);
+    const roof3 = this.addMesh(this.keepBodyGroup, new THREE.ConeGeometry(5.8, 2.2, 4), this.terracottaRoofMat, 0, 16.5, 0);
     roof3.rotation.y = Math.PI / 4;
 
-    // Supreme Golden Pinnacle Spire
-    this.addMesh(this.keepGroup, new THREE.CylinderGeometry(0.22, 0.75, 4.5, 12), this.goldMat, 0, 23.2, 0);
-    this.addMesh(this.keepGroup, new THREE.SphereGeometry(0.7, 12, 12), this.lanternMat, 0, 25.6, 0);
+    // Golden Kalasha Finial Pinnacle
+    this.addMesh(this.keepBodyGroup, new THREE.CylinderGeometry(0.18, 0.65, 2.4, 12), this.goldMat, 0, 18.6, 0);
+    this.addMesh(this.keepBodyGroup, new THREE.SphereGeometry(0.55, 10, 10), this.goldMat, 0, 20.0, 0);
 
-    // Orbiting Golden Imperial Mandala Ring
-    const auraRing = new THREE.Mesh(
-      new THREE.TorusGeometry(9.5, 0.16, 8, 48),
-      new THREE.MeshBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0.75 })
-    );
-    auraRing.rotation.x = Math.PI / 2;
-    auraRing.position.y = 14.5;
-    auraRing.userData = { isWardRing: true };
-    this.keepGroup.add(auraRing);
+    // 4 Symmetric Terracotta-Brick Corner Turret Pavilions matching Reference Image 1
+    for (const [cx, cz] of [
+      [-6.8, -4.6],
+      [6.8, -4.6],
+      [-6.8, 4.6],
+      [6.8, 4.6],
+    ]) {
+      this.addMesh(this.keepBodyGroup, new THREE.BoxGeometry(4.2, 5.8, 4.2), this.brickMat, cx, 4.5, cz);
+      this.addMesh(this.keepBodyGroup, new THREE.BoxGeometry(4.5, 0.28, 4.5), this.darkWoodMat, cx, 7.5, cz);
+      const cRoof = this.addMesh(this.keepBodyGroup, new THREE.ConeGeometry(3.8, 2.2, 4), this.terracottaRoofMat, cx, 8.7, cz);
+      cRoof.rotation.y = Math.PI / 4;
+      this.addMesh(this.keepBodyGroup, new THREE.CylinderGeometry(0.1, 0.3, 1.3, 8), this.goldMat, cx, 10.2, cz);
+    }
 
-    // Invisible Hit Collider for clicking the Keep
+    // Hearth Chimney Vent for gentle warm wisps
+    this.addMesh(this.keepBodyGroup, new THREE.BoxGeometry(0.9, 1.8, 0.9), this.brickMat, 4.2, 6.2, -3.8);
+    const keepVent = new THREE.Object3D();
+    keepVent.position.set(4.2, 7.3, -3.8);
+    keepVent.userData = { isSmokeVent: true };
+    this.keepBodyGroup.add(keepVent);
+
+    // Invisible Hit Collider for clicking the Royal Castle
     const hitCollider = new THREE.Mesh(
-      new THREE.BoxGeometry(22, 24, 18),
+      new THREE.BoxGeometry(22, 22, 18),
       new THREE.MeshBasicMaterial({ visible: false })
     );
-    hitCollider.position.y = 12;
+    hitCollider.position.y = 11;
     hitCollider.userData = { insidePlotId: 'keep' };
     this.keepGroup.add(hitCollider);
     this.pickableObjects.push(hitCollider);
 
-    // Keep Floating Label Sprite
-    const keepSprite = this.createBadgeSprite(
-      `🏯 Lv.${this.keepLevel} Imperial Pagoda Keep`,
-      'SUPREME CITADEL THRONE',
-      '#facc15',
-      false
-    );
-    keepSprite.position.set(0, 28.2, 0);
-    keepSprite.scale.set(16, 4.0, 1);
+    // Always-visible Dark-Slate Reference Label
+    const keepSprite = this.createReferenceLabelSprite('Castle', `Lv.${this.keepLevel}`);
+    keepSprite.position.set(0, 22.8, 0);
+    keepSprite.scale.set(11.6, 3.1, 1);
     this.keepGroup.add(keepSprite);
     this.plotLabelSpritesMap.set('keep', keepSprite);
 
@@ -1190,15 +1744,18 @@ export class InsideKingdom3D {
   }
 
   /**
-   * 3. Initialize the 16 Interactive 3D Merge Building Plots
+   * 3. Initialize the 28 Interactive 3D Building Plots (8 Locked Inner + 20 Buildable Outer Gate Plots)
    */
   private initMergePlots() {
     COURTYARD_PLOT_COORDS.forEach((coords, index) => {
       const plotId = `plot-${index}`;
       const seed = INITIAL_SLOT_SEEDS[index];
+      const zone: PlotZone = PLOT_ZONES[index] || (index < 8 ? 'inner' : 'outer_south');
       const plotData: KingdomMergePlot = {
         plotId,
         slotIndex: index,
+        zone,
+        locked: zone === 'inner',
         position: coords,
         building: seed ? createBuildingData(seed.category, seed.level, `${index}`) : null,
       };
@@ -1208,45 +1765,32 @@ export class InsideKingdom3D {
       plotGroup.position.set(coords[0], coords[1], coords[2]);
       plotGroup.userData = { insidePlotId: plotId };
 
-      // Grounded soft contact shadow anchored under the plot plinth (scaled dynamically by building tier)
-      const plotShadow = createFlatContactShadow({
-        width: 11.4,
-        depth: 11.4,
-        y: 0.13,
-        material: this.radialShadowMat,
-        shiftAmount: 0.9,
-        renderOrder: 2,
-      });
-      plotGroup.add(plotShadow.mesh);
-      this.contactShadowEntries.push(plotShadow.entry);
-      this.plotShadowEntriesMap.set(plotId, plotShadow.entry);
+      const skipPlinth = index === 6 || index === 7; // Watch Tower bastion & Wall Gatehouse sit flush on wall/road
 
-      // Octagonal Carved Himalayan Granite Plinth Base
-      const plinth = this.addMesh(
-        plotGroup,
-        new THREE.CylinderGeometry(4.4, 4.9, 0.75, 8),
-        this.stoneMat,
-        0,
-        0.375,
-        0,
-        true
-      );
-      plinth.rotation.y = Math.PI / 8;
+      if (!skipPlinth) {
+        const plotShadow = createFlatContactShadow({
+          width: 11.2,
+          depth: 11.2,
+          y: 0.1,
+          material: this.radialShadowMat,
+          shiftAmount: 0.85,
+          renderOrder: 2,
+        });
+        plotGroup.add(plotShadow.mesh);
+        this.contactShadowEntries.push(plotShadow.entry);
+        this.plotShadowEntriesMap.set(plotId, plotShadow.entry);
 
-      // Golden Bevel Trim on Plinth
-      const trim = this.addMesh(
-        plotGroup,
-        new THREE.CylinderGeometry(4.15, 4.25, 0.14, 8),
-        this.goldMat,
-        0,
-        0.78,
-        0,
-        false
-      );
-      trim.rotation.y = Math.PI / 8;
+        if (zone === 'inner') {
+          this.addMesh(plotGroup, new THREE.BoxGeometry(9.2, 0.45, 9.2), this.creamStoneMat, 0, 0.225, 0, true);
+          this.addMesh(plotGroup, new THREE.BoxGeometry(9.5, 0.14, 9.5), this.stoneMat, 0, 0.07, 0, false);
+        } else {
+          this.addMesh(plotGroup, new THREE.BoxGeometry(8.6, 0.34, 8.6), this.creamStoneMat, 0, 0.17, 0, true);
+          this.addMesh(plotGroup, new THREE.BoxGeometry(9.0, 0.14, 9.0), this.woodMat, 0, 0.07, 0, false);
+        }
+      }
 
       // Interactive Selection / Merge-Candidate Indicator Ring
-      const ringGeo = new THREE.RingGeometry(4.5, 5.25, 32);
+      const ringGeo = new THREE.RingGeometry(4.6, 5.35, 32);
       const ringMat = new THREE.MeshBasicMaterial({
         color: 0xfacc15,
         side: THREE.DoubleSide,
@@ -1256,18 +1800,18 @@ export class InsideKingdom3D {
       });
       const highlightRing = new THREE.Mesh(ringGeo, ringMat);
       highlightRing.rotation.x = -Math.PI / 2;
-      highlightRing.position.y = 0.16;
+      highlightRing.position.y = 0.14;
       highlightRing.renderOrder = 4;
       highlightRing.visible = false;
       plotGroup.add(highlightRing);
       this.plotHighlightRingsMap.set(plotId, highlightRing);
 
-      // Raycast Pickable Cylinder for this 3D Merge Plot
+      // Raycast Pickable Collider for this 3D Plot
       const collider = new THREE.Mesh(
-        new THREE.CylinderGeometry(4.7, 4.7, 12, 12),
+        index === 7 ? new THREE.BoxGeometry(15, 16, 8) : new THREE.CylinderGeometry(4.8, 4.8, 14, 12),
         new THREE.MeshBasicMaterial({ visible: false })
       );
-      collider.position.y = 6.0;
+      collider.position.y = 7.0;
       collider.userData = { insidePlotId: plotId };
       plotGroup.add(collider);
       this.pickableObjects.push(collider);
@@ -1275,19 +1819,19 @@ export class InsideKingdom3D {
       this.plotGroupsMap.set(plotId, plotGroup);
       this.rootGroup.add(plotGroup);
 
-      // Build initial 3D structure mesh if plot is occupied
       this.rebuildPlot3DMesh(plotData);
     });
   }
 
   /**
-   * 4. Procedural 3D Multi-Tier Building Generator (Evolves visually with Merge Level!)
+   * 4. Procedural 3D Building Generator:
+   * - 8 Reference Terracotta-Brick Inner Citadel Buildings (Strictly Upright & Straight)
+   * - 5 Outer-Gate Constructible Types: Food Farm, Gold Mine, Lumber Mill, Stone Quarry, Barracks
    */
   private rebuildPlot3DMesh(plot: KingdomMergePlot) {
     const plotGroup = this.plotGroupsMap.get(plot.plotId);
     if (!plotGroup) return;
 
-    // Remove previous building mesh & label if present
     const oldMesh = this.plotBuildingMeshesMap.get(plot.plotId);
     if (oldMesh) {
       plotGroup.remove(oldMesh);
@@ -1305,247 +1849,307 @@ export class InsideKingdom3D {
     const plotShadowEntry = this.plotShadowEntriesMap.get(plot.plotId);
 
     if (!plot.building) {
+      const isConstructing = this.constructingPlotId === plot.plotId;
+      const isQueued = this.queuedPlotIds.has(plot.plotId);
+
       if (plotShadowEntry) {
-        plotShadowEntry.baseScaleX = 0.92;
-        plotShadowEntry.baseScaleZ = 0.92;
+        plotShadowEntry.baseScaleX = isConstructing || isQueued ? 1.15 : 0.92;
+        plotShadowEntry.baseScaleZ = isConstructing || isQueued ? 1.15 : 0.92;
         plotShadowEntry.shiftAmount = 0.45;
       }
-      // Empty plot marker: subtle holographic construction anvil plinth
+
       const emptyGroup = new THREE.Group();
-      emptyGroup.position.y = 0.8;
+      emptyGroup.position.y = 0.36;
       emptyGroup.userData.baseScale = 1;
-      const holoMat = new THREE.MeshBasicMaterial({
-        color: 0x38bdf8,
-        wireframe: true,
-        transparent: true,
-        opacity: 0.35,
-      });
-      this.addMesh(emptyGroup, new THREE.CylinderGeometry(1.8, 2.2, 0.5, 6), holoMat, 0, 0.25, 0, false);
+
+      if (isConstructing || isQueued) {
+        // Timber & stone construction scaffolding frame on reserved outer plot
+        this.addMesh(emptyGroup, new THREE.BoxGeometry(5.6, 0.48, 5.6), this.stoneMat, 0, 0.24, 0, true);
+        const postH = isConstructing ? 4.4 : 2.6;
+        for (const [sx, sz] of [
+          [-2.35, -2.35],
+          [2.35, -2.35],
+          [-2.35, 2.35],
+          [2.35, 2.35],
+        ]) {
+          this.addMesh(emptyGroup, new THREE.BoxGeometry(0.32, postH, 0.32), this.woodMat, sx, postH / 2 + 0.2, sz, true);
+        }
+        this.addMesh(emptyGroup, new THREE.BoxGeometry(5.0, 0.26, 0.28), this.woodMat, 0, postH * 0.65, -2.35, true);
+        this.addMesh(emptyGroup, new THREE.BoxGeometry(5.0, 0.26, 0.28), this.woodMat, 0, postH * 0.65, 2.35, true);
+        this.addMesh(emptyGroup, new THREE.BoxGeometry(0.28, 0.26, 5.0), this.woodMat, -2.35, postH * 0.65, 0, true);
+        this.addMesh(emptyGroup, new THREE.BoxGeometry(0.28, 0.26, 5.0), this.woodMat, 2.35, postH * 0.65, 0, true);
+        if (isConstructing) {
+          this.addMesh(emptyGroup, new THREE.BoxGeometry(3.2, 1.5, 3.2), this.brickMat, 0, 1.1, 0, true);
+          this.addMesh(emptyGroup, new THREE.BoxGeometry(4.6, 0.22, 0.26), this.goldMat, 0, postH + 0.2, 0, true);
+        }
+      } else {
+        const holoMat = new THREE.MeshBasicMaterial({
+          color: 0x38bdf8,
+          wireframe: true,
+          transparent: true,
+          opacity: 0.42,
+        });
+        this.addMesh(emptyGroup, new THREE.BoxGeometry(4.4, 0.4, 4.4), holoMat, 0, 0.2, 0, false);
+        for (const [sx, sz] of [
+          [-3.6, -3.6],
+          [3.6, -3.6],
+          [-3.6, 3.6],
+          [3.6, 3.6],
+        ]) {
+          this.addMesh(emptyGroup, new THREE.CylinderGeometry(0.18, 0.22, 0.85, 6), this.woodMat, sx, 0.42, sz, true);
+        }
+      }
+
       plotGroup.add(emptyGroup);
       this.plotBuildingMeshesMap.set(plot.plotId, emptyGroup);
 
-      const emptySprite = this.createBadgeSprite(
-        `➕ Empty Plot #${plot.slotIndex + 1}`,
-        'CLICK TO SUMMON BUILDING',
-        '#38bdf8',
-        false
-      );
-      emptySprite.position.set(0, 4.2, 0);
-      emptySprite.scale.set(10.5, 2.6, 1);
+      const outerNum = plot.zone === 'outer_south' ? plot.slotIndex - 7 : plot.slotIndex + 1;
+      const statusTitle = isConstructing
+        ? `🔨 Outer Area #${outerNum}`
+        : isQueued
+          ? `⏳ Outer Area #${outerNum}`
+          : plot.zone === 'outer_south'
+            ? `➕ Outer Area #${outerNum}`
+            : `➕ Plot #${plot.slotIndex + 1}`;
+      const statusSub = isConstructing
+        ? 'CONSTRUCTING NOW'
+        : isQueued
+          ? 'QUEUED FOR BUILD'
+          : plot.zone === 'outer_south'
+            ? 'BUILD FOOD · GOLD · LUMBER · STONE · BARRACKS'
+            : 'FORTIFIED INNER CITADEL';
+      const statusColor = isConstructing ? '#f59e0b' : isQueued ? '#fbbf24' : '#38bdf8';
+
+      const emptySprite = this.createBadgeSprite(statusTitle, statusSub, statusColor, isConstructing);
+      emptySprite.position.set(0, isConstructing ? 6.2 : 3.8, 0);
+      emptySprite.scale.set(10.6, 2.65, 1);
       plotGroup.add(emptySprite);
       this.plotLabelSpritesMap.set(plot.plotId, emptySprite);
-      this.plotLabelKeysMap.set(plot.plotId, 'empty|0');
+      this.plotLabelKeysMap.set(
+        plot.plotId,
+        `empty|${plot.zone}|${isConstructing ? 'c' : isQueued ? 'q' : '0'}`
+      );
       this.refreshAnimatedPartsCache();
       return;
     }
 
     const { category, level } = plot.building;
+    const isInner = plot.locked;
     const bGroup = new THREE.Group();
-    bGroup.position.y = 0.8;
+    bGroup.position.y = plot.slotIndex === 6 || plot.slotIndex === 7 ? 0.0 : isInner ? 0.45 : 0.35;
 
-    // Scale increases subtly with each merged tier + extra stories/ornaments
-    const tierScale = 1.0 + Math.min(level - 1, 6) * 0.085;
-    bGroup.userData.baseScale = tierScale;
+    const tierScale = isInner ? 1.0 : 1.0 + Math.min(level - 1, 6) * 0.075;
+    bGroup.userData = {
+      isPlotBuilding: !isInner,
+      baseScale: tierScale,
+      popBounce: 1,
+      phase: plot.slotIndex * 1.37,
+      breathAmp: isInner ? 0 : 0.012,
+      swayAmp: isInner ? 0 : 0.004,
+      speed: 1.45,
+    };
     bGroup.scale.setScalar(tierScale);
     if (plotShadowEntry) {
       plotShadowEntry.baseScaleX = 1.04 * tierScale;
       plotShadowEntry.baseScaleZ = 1.04 * tierScale;
-      plotShadowEntry.shiftAmount = (category === 'tower' ? 1.35 : 1.05) * tierScale;
+      plotShadowEntry.shiftAmount = 1.05 * tierScale;
     }
 
-    if (category === 'barracks') {
-      // GURKHA WAR BARRACKS: Fortified timber & granite drill hall with multi-tier pagoda roofs
-      const stories = Math.min(4, 1 + Math.floor((level - 1) / 1));
-      let curY = 0;
-      for (let s = 0; s < stories; s++) {
-        const w = 5.2 - s * 0.75;
-        const d = 4.4 - s * 0.6;
-        const h = s === 0 ? 2.6 : 2.0;
-        this.addMesh(
-          bGroup,
-          new THREE.BoxGeometry(w, h, d),
-          s === 0 ? this.stoneMat : this.woodMat,
-          0,
-          curY + h / 2,
-          0
-        );
-        curY += h;
-
-        const roofR = w * 0.78;
-        const roof = this.addMesh(
-          bGroup,
-          new THREE.ConeGeometry(roofR, 1.6, 4),
-          level >= 3 || s === stories - 1 ? this.crimsonRoofMat : this.roofMat,
-          0,
-          curY + 0.7,
-          0
-        );
-        roof.rotation.y = Math.PI / 4;
-
-        if (level >= 2) {
-          this.addMesh(bGroup, new THREE.BoxGeometry(w + 0.4, 0.16, d + 0.4), this.goldMat, 0, curY + 0.05, 0);
-        }
-        curY += 1.05;
+    // =========================================================================
+    // 8 FIXED INNER CITADEL BUILDINGS (Matching Reference Images 1 & 2)
+    // =========================================================================
+    if (category === 'academy') {
+      // 3) ACADEMY (PATHSHALA): 2-story brick hall, wooden ground colonnade, hipped tile roof
+      this.addMesh(bGroup, new THREE.BoxGeometry(7.2, 2.3, 5.2), this.brickMat, 0, 1.15, -0.3);
+      for (let cx = -3.0; cx <= 3.01; cx += 1.5) {
+        this.addMesh(bGroup, new THREE.CylinderGeometry(0.18, 0.22, 2.3, 8), this.darkWoodMat, cx, 1.15, 2.5);
       }
-
-      // Golden Roof Finial Spire
-      this.addMesh(bGroup, new THREE.CylinderGeometry(0.1, 0.3, 1.5, 8), this.goldMat, 0, curY + 0.9, 0);
-
-      // Twin War Banners & Weapon Rack in Forecourt
-      const b1 = this.addMesh(bGroup, new THREE.PlaneGeometry(0.85, 2.2), this.bannerMat, -2.2, 1.6, 2.4);
-      b1.userData = { isDragonBanner: true, phase: plot.slotIndex };
-      const b2 = this.addMesh(bGroup, new THREE.PlaneGeometry(0.85, 2.2), this.bannerMat, 2.2, 1.6, 2.4);
-      b2.userData = { isDragonBanner: true, phase: plot.slotIndex + 1.5 };
-    } else if (category === 'tower') {
-      // HIMALAYAN BASTION WATCHTOWER: Tall tapered granite defense tower with golden spire & prayer lanterns
-      const towerHeight = 4.8 + Math.min(level, 6) * 1.35;
-      this.addMesh(
-        bGroup,
-        new THREE.CylinderGeometry(1.9, 2.65, towerHeight, 8),
-        this.stoneMat,
-        0,
-        towerHeight / 2,
-        0
-      );
-
-      // Timber Machicolation War Gallery at top
-      const topY = towerHeight;
-      this.addMesh(bGroup, new THREE.CylinderGeometry(2.45, 2.2, 1.3, 8), this.woodMat, 0, topY + 0.65, 0);
-      this.addMesh(
-        bGroup,
-        new THREE.ConeGeometry(3.2, 2.4, 8),
-        level >= 2 ? this.crimsonRoofMat : this.roofMat,
-        0,
-        topY + 2.4,
-        0
-      );
-      this.addMesh(bGroup, new THREE.CylinderGeometry(0.12, 0.38, 2.2, 8), this.goldMat, 0, topY + 4.2, 0);
-      this.addMesh(bGroup, new THREE.SphereGeometry(0.32, 8, 8), this.lanternMat, 0, topY + 5.3, 0);
-
-      // Glowing Corner Lanterns
-      for (let a = 0; a < 4; a++) {
-        const ang = (a * Math.PI) / 2 + Math.PI / 4;
-        this.addMesh(
-          bGroup,
-          new THREE.SphereGeometry(0.22, 6, 6),
-          this.lanternMat,
-          Math.cos(ang) * 2.5,
-          topY + 1.1,
-          Math.sin(ang) * 2.5
-        );
+      this.addMesh(bGroup, new THREE.BoxGeometry(7.6, 0.35, 5.8), this.darkWoodMat, 0, 2.45, 0);
+      this.addMesh(bGroup, new THREE.BoxGeometry(6.8, 2.1, 4.8), this.brickMat, 0, 3.65, -0.1);
+      const roof = this.addMesh(bGroup, new THREE.ConeGeometry(5.6, 2.4, 4), this.terracottaRoofMat, 0, 5.8, -0.1);
+      roof.rotation.y = Math.PI / 4;
+      this.addMesh(bGroup, new THREE.BoxGeometry(4.2, 0.24, 0.35), this.terracottaRoofMat, 0, 6.95, -0.1);
+    } else if (category === 'treasure_house') {
+      // 2) TREASURE HOUSE (DHUKUTI): Square brick vault, twin stone lion guardians, golden upper cupola
+      this.addMesh(bGroup, new THREE.BoxGeometry(7.0, 3.2, 7.0), this.brickMat, 0, 1.6, 0);
+      this.addMesh(bGroup, new THREE.BoxGeometry(2.2, 2.4, 0.45), this.darkWoodMat, 0, 1.2, 3.55);
+      // Stone entrance stairs & two guardian lions
+      this.addMesh(bGroup, new THREE.BoxGeometry(2.8, 0.4, 1.4), this.creamStoneMat, 0, 0.2, 4.0);
+      for (const lx of [-1.65, 1.65]) {
+        this.addMesh(bGroup, new THREE.BoxGeometry(0.95, 0.5, 1.05), this.creamStoneMat, lx, 0.25, 4.0);
+        this.addMesh(bGroup, new THREE.BoxGeometry(0.65, 0.95, 0.75), this.creamStoneMat, lx, 0.95, 4.0);
       }
-
-      // Level 2+ Orbiting Golden Defense Ward Ring
+      const roof1 = this.addMesh(bGroup, new THREE.ConeGeometry(6.4, 2.3, 4), this.terracottaRoofMat, 0, 4.35, 0);
+      roof1.rotation.y = Math.PI / 4;
+      this.addMesh(bGroup, new THREE.BoxGeometry(3.8, 1.8, 3.8), this.brickMat, 0, 6.0, 0);
+      const roof2 = this.addMesh(bGroup, new THREE.ConeGeometry(3.8, 1.8, 4), this.goldMat, 0, 7.75, 0);
+      roof2.rotation.y = Math.PI / 4;
+      this.addMesh(bGroup, new THREE.CylinderGeometry(0.14, 0.42, 1.5, 8), this.goldMat, 0, 9.2, 0);
+    } else if (category === 'alliance_hall' || category === 'shrine') {
+      // 4) HALL OF ALLIANCE (MANDAPA): Three-tier square Newari pagoda & stone steps
+      this.addMesh(bGroup, new THREE.BoxGeometry(7.6, 0.75, 7.6), this.creamStoneMat, 0, 0.375, 0);
+      this.addMesh(bGroup, new THREE.BoxGeometry(2.4, 0.55, 1.3), this.creamStoneMat, 0, 0.275, 4.2);
+      this.addMesh(bGroup, new THREE.BoxGeometry(6.2, 2.5, 6.2), this.brickMat, 0, 2.0, 0);
+      this.addMesh(bGroup, new THREE.BoxGeometry(1.8, 1.9, 0.35), this.darkWoodMat, 0, 1.7, 3.12);
+      const r1 = this.addMesh(bGroup, new THREE.ConeGeometry(6.2, 2.0, 4), this.terracottaRoofMat, 0, 4.25, 0);
+      r1.rotation.y = Math.PI / 4;
+      this.addMesh(bGroup, new THREE.BoxGeometry(4.5, 2.0, 4.5), this.brickMat, 0, 5.9, 0);
+      const r2 = this.addMesh(bGroup, new THREE.ConeGeometry(4.7, 1.8, 4), this.terracottaRoofMat, 0, 7.75, 0);
+      r2.rotation.y = Math.PI / 4;
+      this.addMesh(bGroup, new THREE.BoxGeometry(2.9, 1.6, 2.9), this.brickMat, 0, 9.15, 0);
+      const r3 = this.addMesh(bGroup, new THREE.ConeGeometry(3.2, 1.6, 4), this.terracottaRoofMat, 0, 10.65, 0);
+      r3.rotation.y = Math.PI / 4;
+      this.addMesh(bGroup, new THREE.CylinderGeometry(0.14, 0.45, 1.7, 8), this.goldMat, 0, 12.15, 0);
+    } else if (category === 'hospital') {
+      // 5) HOSPITAL (VAIDYA KHANA): Pillared brick clinic, open verandah & herb planters
+      this.addMesh(bGroup, new THREE.BoxGeometry(7.2, 0.45, 5.8), this.creamStoneMat, 0, 0.225, 0.3);
+      this.addMesh(bGroup, new THREE.BoxGeometry(6.6, 2.7, 3.8), this.brickMat, 0, 1.8, -0.6);
+      for (const px of [-2.8, -1.0, 1.0, 2.8]) {
+        this.addMesh(bGroup, new THREE.CylinderGeometry(0.18, 0.22, 2.7, 8), this.darkWoodMat, px, 1.8, 2.6);
+      }
+      const roof = this.addMesh(bGroup, new THREE.ConeGeometry(5.5, 2.3, 4), this.terracottaRoofMat, 0, 4.3, 0.3);
+      roof.rotation.y = Math.PI / 4;
+      // Herb planter boxes in front verandah
+      this.addMesh(bGroup, new THREE.BoxGeometry(1.5, 0.45, 1.0), this.creamStoneMat, -2.2, 0.65, 3.2);
+      this.addMesh(bGroup, new THREE.BoxGeometry(1.2, 0.35, 0.8), this.foliageGreenMat, -2.2, 0.95, 3.2);
+      this.addMesh(bGroup, new THREE.BoxGeometry(1.5, 0.45, 1.0), this.creamStoneMat, 2.2, 0.65, 3.2);
+      this.addMesh(bGroup, new THREE.BoxGeometry(1.2, 0.35, 0.8), this.foliageGreenMat, 2.2, 0.95, 3.2);
+    } else if (category === 'storage') {
+      // 6) STORAGE (BHANDAR GHAR): 2-story brick warehouse with heavy double doors
+      this.addMesh(bGroup, new THREE.BoxGeometry(7.2, 2.6, 5.2), this.brickMat, 0, 1.3, 0);
+      this.addMesh(bGroup, new THREE.BoxGeometry(2.4, 2.1, 0.35), this.darkWoodMat, 0, 1.05, 2.65);
+      this.addMesh(bGroup, new THREE.BoxGeometry(7.4, 0.25, 5.4), this.creamStoneMat, 0, 2.7, 0);
+      this.addMesh(bGroup, new THREE.BoxGeometry(6.8, 1.9, 4.8), this.brickMat, 0, 3.75, 0);
+      const roof = this.addMesh(bGroup, new THREE.ConeGeometry(5.5, 2.2, 4), this.terracottaRoofMat, 0, 5.8, 0);
+      roof.rotation.y = Math.PI / 4;
+      this.addMesh(bGroup, new THREE.BoxGeometry(1.8, 0.25, 0.35), this.goldMat, 0, 6.8, 0);
+    } else if (category === 'trading_post') {
+      // 7) TRADING POST (PASAL): 2-story bazaar hall with striped merchant awnings & market goods
+      this.addMesh(bGroup, new THREE.BoxGeometry(7.2, 2.6, 5.0), this.brickMat, 0, 1.3, -0.3);
+      this.addMesh(bGroup, new THREE.BoxGeometry(6.8, 2.1, 4.6), this.brickMat, 0, 3.65, -0.3);
+      const roof = this.addMesh(bGroup, new THREE.ConeGeometry(5.5, 2.2, 4), this.terracottaRoofMat, 0, 5.75, -0.3);
+      roof.rotation.y = Math.PI / 4;
+      // Striped Merchant Awning overhanging the front market stall
+      const awning = this.addMesh(bGroup, new THREE.BoxGeometry(6.6, 0.14, 2.3), this.awningMat, 0, 2.35, 3.0);
+      awning.rotation.x = 0.24;
+      // Market baskets & trade crates
+      this.addMesh(bGroup, new THREE.CylinderGeometry(0.42, 0.34, 0.55, 8), this.woodMat, -2.0, 0.3, 3.4);
+      this.addMesh(bGroup, new THREE.CylinderGeometry(0.42, 0.34, 0.55, 8), this.goldMat, -1.0, 0.3, 3.5);
+      this.addMesh(bGroup, new THREE.BoxGeometry(0.95, 0.6, 0.75), this.woodMat, 1.4, 0.3, 3.4);
+    } else if (category === 'watch_tower' || category === 'tower') {
+      // 8A) WATCH TOWER (KOT): SE corner bastion with 4 golden shields & Nepalese double-pennant flag
+      this.addMesh(bGroup, new THREE.BoxGeometry(8.8, 1.4, 8.8), this.creamStoneMat, 0, 0.7, 0);
+      this.addMesh(bGroup, new THREE.BoxGeometry(7.0, 11.4, 7.0), this.brickMat, 0, 7.1, 0);
+      this.addMesh(bGroup, new THREE.BoxGeometry(7.6, 0.45, 7.6), this.darkWoodMat, 0, 13.0, 0);
+      this.addMesh(bGroup, new THREE.BoxGeometry(5.8, 2.6, 5.8), this.darkWoodMat, 0, 14.5, 0);
+      // 4 Circular Golden Shields on upper gallery faces
+      for (const [sx, sz, ry] of [
+        [0, 2.98, 0],
+        [0, -2.98, 0],
+        [2.98, 0, Math.PI / 2],
+        [-2.98, 0, Math.PI / 2],
+      ]) {
+        const shield = this.addMesh(bGroup, new THREE.CylinderGeometry(0.85, 0.85, 0.16, 16), this.goldMat, sx, 14.5, sz);
+        shield.rotation.x = Math.PI / 2;
+        shield.rotation.z = ry;
+      }
+      const tRoof = this.addMesh(bGroup, new THREE.ConeGeometry(5.6, 2.8, 4), this.terracottaRoofMat, 0, 17.1, 0);
+      tRoof.rotation.y = Math.PI / 4;
+      this.addMesh(bGroup, new THREE.CylinderGeometry(0.1, 0.32, 4.4, 8), this.goldMat, 0, 19.8, 0);
+      const nepFlag = this.addMesh(bGroup, new THREE.PlaneGeometry(2.6, 3.2), this.nepaleseFlagMat, 1.35, 20.5, 0, false);
+      nepFlag.userData = { isDragonBanner: true, phase: 0.7 };
+    } else if (category === 'wall_gate') {
+      // 8B) WALL GATEHOUSE ORNAMENTS: Golden tympanum crest & ceremonial banners framing the road arch
+      const crest = this.addMesh(bGroup, new THREE.ConeGeometry(2.9, 2.4, 3), this.goldMat, 0, 9.2, 2.6);
+      crest.rotation.y = Math.PI / 2;
+      const bLeft = this.addMesh(bGroup, new THREE.PlaneGeometry(1.7, 4.6), this.bannerMat, -6.5, 7.2, 3.1);
+      bLeft.userData = { isDragonBanner: true, phase: 0.3 };
+      const bRight = this.addMesh(bGroup, new THREE.PlaneGeometry(1.7, 4.6), this.bannerMat, 6.5, 7.2, 3.1);
+      bRight.userData = { isDragonBanner: true, phase: 1.7 };
+    } else if (category === 'food_farm') {
+      // OUTER PLOT: FOOD BUILDING (Terraced green fields, golden grain & brick-timber granary)
+      this.addMesh(bGroup, new THREE.BoxGeometry(7.2, 0.24, 7.2), this.soilMat, 0, 0.12, 0);
+      for (let r = -2.2; r <= 2.3; r += 1.5) {
+        this.addMesh(bGroup, new THREE.BoxGeometry(3.2, 0.36, 0.9), this.foliageGreenMat, -1.7, 0.32, r);
+      }
+      this.addMesh(bGroup, new THREE.BoxGeometry(2.8, 2.1, 3.2), this.brickMat, 1.8, 1.05, -0.6);
+      const fRoof = this.addMesh(bGroup, new THREE.ConeGeometry(2.7, 1.5, 4), this.terracottaRoofMat, 1.8, 2.8, -0.6);
+      fRoof.rotation.y = Math.PI / 4;
       if (level >= 2) {
-        const ward = new THREE.Mesh(
-          new THREE.TorusGeometry(2.9, 0.09, 6, 32),
-          new THREE.MeshBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0.7 })
-        );
-        ward.rotation.x = Math.PI / 2;
-        ward.position.y = topY + 0.8;
-        ward.userData = { isWardRing: true };
-        bGroup.add(ward);
+        this.addMesh(bGroup, new THREE.CylinderGeometry(0.95, 1.05, 2.4 + level * 0.25, 10), this.creamStoneMat, 1.8, 1.3, 1.8);
+        this.addMesh(bGroup, new THREE.ConeGeometry(1.25, 1.0, 10), this.terracottaRoofMat, 1.8, 2.8 + level * 0.25, 1.8);
       }
-    } else if (category === 'mill') {
-      // SACRED PINE & ORE MILL: Workshop with rotating waterwheel, blast furnace stack, and stockpiles
-      const hallW = 4.6;
-      const hallH = 2.6 + Math.min(level - 1, 4) * 0.55;
-      this.addMesh(bGroup, new THREE.BoxGeometry(hallW, hallH, 3.8), this.woodMat, -0.3, hallH / 2, 0);
-      const roof = this.addMesh(bGroup, new THREE.ConeGeometry(3.8, 1.9, 4), this.roofMat, -0.3, hallH + 0.9, 0);
+    } else if (category === 'gold_mine') {
+      // OUTER PLOT: GOLD MINE (Stone quarry mound, timber portal, minecart & gleaming gold ore)
+      this.addMesh(bGroup, new THREE.DodecahedronGeometry(2.8, 1), this.darkStoneMat, -0.6, 1.5, -0.8);
+      this.addMesh(bGroup, new THREE.BoxGeometry(2.8, 2.2, 1.6), this.woodMat, 0.4, 1.1, 1.0);
+      this.addMesh(bGroup, new THREE.BoxGeometry(1.6, 1.5, 1.8), this.darkStoneMat, 0.4, 0.85, 1.2);
+      // Minecart & gold nuggets
+      this.addMesh(bGroup, new THREE.BoxGeometry(1.3, 0.65, 1.6), this.darkWoodMat, 0.4, 0.45, 2.6);
+      this.addMesh(bGroup, new THREE.DodecahedronGeometry(0.55, 0), this.goldMat, 0.4, 0.9, 2.6);
+      this.addMesh(bGroup, new THREE.BoxGeometry(0.9, 0.45, 0.55), this.goldMat, -1.9, 0.3, 2.4);
+      if (level >= 2) {
+        const stackH = 2.8 + level * 0.35;
+        this.addMesh(bGroup, new THREE.CylinderGeometry(0.4, 0.6, stackH, 8), this.brickMat, 2.3, stackH / 2, -1.2);
+        const vent = new THREE.Object3D();
+        vent.position.set(2.3, stackH + 0.4, -1.2);
+        vent.userData = { isSmokeVent: true };
+        bGroup.add(vent);
+      }
+    } else if (category === 'lumber_mill' || category === 'mill') {
+      // OUTER PLOT: LUMBER PRODUCTION (Timber sawmill hall, spinning waterwheel, cedar log piles)
+      const hallH = 2.4 + Math.min(level - 1, 4) * 0.45;
+      this.addMesh(bGroup, new THREE.BoxGeometry(4.4, hallH, 3.6), this.woodMat, -0.5, hallH / 2, -0.3);
+      const roof = this.addMesh(bGroup, new THREE.ConeGeometry(3.6, 1.8, 4), this.terracottaRoofMat, -0.5, hallH + 0.9, -0.3);
       roof.rotation.y = Math.PI / 4;
 
-      // Rotating Waterwheel on Right Flank
       const wheelGroup = new THREE.Group();
-      wheelGroup.position.set(2.25, 1.8, 0);
+      wheelGroup.position.set(2.15, 1.65, -0.3);
       wheelGroup.userData = { isWaterwheel: true };
-      const rim = new THREE.Mesh(new THREE.TorusGeometry(1.45, 0.16, 8, 16), this.woodMat);
+      const rim = new THREE.Mesh(new THREE.TorusGeometry(1.35, 0.15, 8, 16), this.darkWoodMat);
       rim.rotation.y = Math.PI / 2;
       wheelGroup.add(rim);
       for (let sp = 0; sp < 4; sp++) {
-        const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.8, 0.22), this.goldMat);
+        const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.6, 0.2), this.goldMat);
         spoke.rotation.x = (sp * Math.PI) / 4;
         wheelGroup.add(spoke);
       }
       bGroup.add(wheelGroup);
 
-      // Stone Blast Smelter Chimney Stack (grows with level)
-      const stackH = 3.6 + level * 0.65;
-      this.addMesh(bGroup, new THREE.CylinderGeometry(0.55, 0.85, stackH, 8), this.stoneMat, -1.8, stackH / 2, -1.1);
-      this.addMesh(bGroup, new THREE.SphereGeometry(0.38, 8, 8), this.lanternMat, -1.8, stackH + 0.2, -1.1);
-
-      // Gold & Timber Stockpiles in front
-      for (let i = 0; i < Math.min(level, 4); i++) {
-        this.addMesh(
-          bGroup,
-          new THREE.BoxGeometry(0.85, 0.45, 0.55),
-          i % 2 === 0 ? this.goldMat : this.woodMat,
-          -1.4 + i * 0.95,
-          0.25,
-          2.2
-        );
+      // Stacked cedar logs in front
+      for (let i = 0; i < 3; i++) {
+        const log = this.addMesh(bGroup, new THREE.CylinderGeometry(0.28, 0.28, 2.5, 8), this.woodMat, -0.8, 0.35 + (i === 2 ? 0.45 : 0), 2.3 + (i === 1 ? 0.6 : 0));
+        log.rotation.z = Math.PI / 2;
       }
-    } else if (category === 'shrine') {
-      // GOLDEN MANDALA STUPA: Stepped whitewashed Buddhist stupa with lotus dome & 13-ring golden spire
-      const steps = Math.min(4, 2 + Math.floor(level / 2));
+    } else if (category === 'stone_quarry') {
+      // OUTER PLOT: STONE QUARRY (Stepped granite quarry wall, jib crane, cut stone blocks)
+      this.addMesh(bGroup, new THREE.BoxGeometry(5.8, 2.4, 2.6), this.stoneMat, -0.4, 1.2, -1.6);
+      this.addMesh(bGroup, new THREE.BoxGeometry(4.2, 3.4, 1.8), this.creamStoneMat, -0.8, 1.7, -2.1);
+      // Timber Jib Crane
+      this.addMesh(bGroup, new THREE.CylinderGeometry(0.22, 0.28, 4.2, 8), this.darkWoodMat, 2.1, 2.1, 0.8);
+      const jib = this.addMesh(bGroup, new THREE.BoxGeometry(3.2, 0.24, 0.24), this.woodMat, 1.0, 3.8, 0.8);
+      jib.rotation.z = 0.28;
+      this.addMesh(bGroup, new THREE.BoxGeometry(1.1, 0.9, 1.1), this.creamStoneMat, -1.5, 0.45, 2.1);
+      this.addMesh(bGroup, new THREE.BoxGeometry(0.95, 0.85, 0.95), this.stoneMat, 0.1, 0.425, 2.2);
+    } else if (category === 'barracks') {
+      // OUTER PLOT: BARRACKS (Terracotta-brick & timber war hall with pagoda tiers & dragon banners)
+      const stories = Math.min(4, 1 + Math.floor((level - 1) / 1));
       let curY = 0;
-      for (let s = 0; s < steps; s++) {
-        const w = 5.4 - s * 0.9;
-        this.addMesh(bGroup, new THREE.BoxGeometry(w, 0.75, w), this.whiteStuccoMat, 0, curY + 0.375, 0);
-        this.addMesh(bGroup, new THREE.BoxGeometry(w + 0.15, 0.12, w + 0.15), this.goldMat, 0, curY + 0.76, 0);
-        curY += 0.78;
+      for (let s = 0; s < stories; s++) {
+        const w = 5.2 - s * 0.7;
+        const d = 4.4 - s * 0.55;
+        const h = s === 0 ? 2.5 : 1.9;
+        this.addMesh(bGroup, new THREE.BoxGeometry(w, h, d), s === 0 ? this.brickMat : this.darkWoodMat, 0, curY + h / 2, 0);
+        curY += h;
+        const roof = this.addMesh(bGroup, new THREE.ConeGeometry(w * 0.76, 1.55, 4), this.terracottaRoofMat, 0, curY + 0.7, 0);
+        roof.rotation.y = Math.PI / 4;
+        curY += 1.0;
       }
-
-      // Hemispherical Whitewashed Dome (Anda)
-      const domeRadius = 2.15;
-      this.addMesh(
-        bGroup,
-        new THREE.SphereGeometry(domeRadius, 18, 14, 0, Math.PI * 2, 0, Math.PI * 0.62),
-        this.whiteStuccoMat,
-        0,
-        curY + 0.2,
-        0
-      );
-      curY += domeRadius * 0.85;
-
-      // Golden Harmika Cube & Conical 13-Ring Spire
-      this.addMesh(bGroup, new THREE.BoxGeometry(1.35, 0.95, 1.35), this.goldMat, 0, curY + 0.45, 0);
-      const spireH = 2.8 + Math.min(level, 5) * 0.55;
-      this.addMesh(
-        bGroup,
-        new THREE.CylinderGeometry(0.12, 0.72, spireH, 12),
-        this.goldMat,
-        0,
-        curY + 0.95 + spireH / 2,
-        0
-      );
-      const topTip = curY + 1.0 + spireH;
-      this.addMesh(bGroup, new THREE.SphereGeometry(0.36, 10, 10), this.lanternMat, 0, topTip, 0);
-
-      // Prayer Flag Lines radiating from Spire Tip
-      for (let f = 0; f < 4; f++) {
-        const ang = (f * Math.PI) / 2 + Math.PI / 4;
-        const flag = this.addMesh(
-          bGroup,
-          new THREE.PlaneGeometry(2.4, 0.45),
-          this.prayerFlagMat,
-          Math.cos(ang) * 1.4,
-          topTip - 1.2,
-          Math.sin(ang) * 1.4,
-          false
-        );
-        flag.rotation.y = -ang;
-        flag.userData = { isPrayerFlag: true };
-      }
-
-      // Sacred Blessing Torus Ring
-      const blessRing = new THREE.Mesh(
-        new THREE.TorusGeometry(2.8, 0.08, 6, 32),
-        new THREE.MeshBasicMaterial({ color: 0xc084fc, transparent: true, opacity: 0.75 })
-      );
-      blessRing.rotation.x = Math.PI / 2;
-      blessRing.position.y = curY + 0.5;
-      blessRing.userData = { isBlessingRing: true };
-      bGroup.add(blessRing);
+      this.addMesh(bGroup, new THREE.CylinderGeometry(0.1, 0.3, 1.4, 8), this.goldMat, 0, curY + 0.8, 0);
+      const b1 = this.addMesh(bGroup, new THREE.PlaneGeometry(0.85, 2.2), this.bannerMat, -2.2, 1.6, 2.4);
+      b1.userData = { isDragonBanner: true, phase: plot.slotIndex };
+      const b2 = this.addMesh(bGroup, new THREE.PlaneGeometry(0.85, 2.2), this.bannerMat, 2.2, 1.6, 2.4);
+      b2.userData = { isDragonBanner: true, phase: plot.slotIndex + 1.5 };
     }
 
     plotGroup.add(bGroup);
@@ -1554,7 +2158,80 @@ export class InsideKingdom3D {
   }
 
   /**
-   * Create a crisp 3D CanvasTexture Sprite Billboard for building level & merge hints
+   * Create Dark-Slate & Brass Diamond-Tipped Label Banner matching Reference Image 2
+   */
+  private createReferenceLabelSprite(title: string, badge?: string): THREE.Sprite {
+    const canvas = document.createElement('canvas');
+    canvas.width = 512;
+    canvas.height = 128;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.clearRect(0, 0, 512, 128);
+      const xL = 34;
+      const xR = 478;
+      const yT = 26;
+      const yB = 102;
+      const yM = 64;
+
+      // Pointed dark-slate banner ribbon
+      ctx.beginPath();
+      ctx.moveTo(14, yM);
+      ctx.lineTo(xL, yT);
+      ctx.lineTo(xR, yT);
+      ctx.lineTo(498, yM);
+      ctx.lineTo(xR, yB);
+      ctx.lineTo(xL, yB);
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(18, 29, 45, 0.94)';
+      ctx.fill();
+      ctx.strokeStyle = '#d4b46a';
+      ctx.lineWidth = 4;
+      ctx.stroke();
+
+      // Inner subtle gold border line
+      ctx.beginPath();
+      ctx.moveTo(22, yM);
+      ctx.lineTo(xL + 4, yT + 5);
+      ctx.lineTo(xR - 4, yT + 5);
+      ctx.lineTo(490, yM);
+      ctx.lineTo(xR - 4, yB - 5);
+      ctx.lineTo(xL + 4, yB - 5);
+      ctx.closePath();
+      ctx.strokeStyle = 'rgba(212, 180, 106, 0.35)';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      // Downward pointer diamond under center
+      ctx.beginPath();
+      ctx.moveTo(246, yB);
+      ctx.lineTo(256, 118);
+      ctx.lineTo(266, yB);
+      ctx.closePath();
+      ctx.fillStyle = '#d4b46a';
+      ctx.fill();
+
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = '700 34px "Inter", "Barlow Condensed", sans-serif';
+      ctx.fillStyle = '#f8fafc';
+      const labelText = badge ? `${title} · ${badge}` : title;
+      ctx.fillText(labelText, 256, yM + 1);
+    }
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const mat = new THREE.SpriteMaterial({
+      map: tex,
+      transparent: true,
+      depthTest: false,
+    });
+    const sprite = new THREE.Sprite(mat);
+    sprite.renderOrder = 22;
+    return sprite;
+  }
+
+  /**
+   * Create a crisp 3D CanvasTexture Sprite Billboard for outer building level & merge hints
    */
   private createBadgeSprite(
     title: string,
@@ -1569,7 +2246,6 @@ export class InsideKingdom3D {
     if (ctx) {
       ctx.clearRect(0, 0, 512, 128);
 
-      // Rounded dark slate badge pill
       ctx.fillStyle = isMergeCandidate ? 'rgba(6, 78, 59, 0.94)' : 'rgba(15, 23, 42, 0.92)';
       ctx.strokeStyle = isMergeCandidate ? '#4ade80' : borderColor;
       ctx.lineWidth = isMergeCandidate ? 6 : 4;
@@ -1589,14 +2265,12 @@ export class InsideKingdom3D {
       ctx.fill();
       ctx.stroke();
 
-      // Main Title (Level & Name)
       ctx.font = 'bold 34px "Barlow Condensed", sans-serif';
       ctx.textAlign = 'center';
       ctx.fillStyle = isMergeCandidate ? '#bbf7d0' : '#fef08a';
       ctx.fillText(title, 256, 60);
 
-      // Subtitle / Merge Callout
-      ctx.font = 'bold 22px "Inter", sans-serif';
+      ctx.font = 'bold 21px "Inter", sans-serif';
       ctx.fillStyle = isMergeCandidate ? '#4ade80' : '#cbd5e1';
       ctx.fillText(subtitle, 256, 95);
     }
@@ -1614,11 +2288,17 @@ export class InsideKingdom3D {
   }
 
   /**
-   * Update 3D selection rings and floating merge badges across all 16 plots
+   * Update 3D selection rings and floating labels across all 28 plots
    */
   private refreshHighlightsAndLabels() {
     const selectedPlot = this.plots.find((p) => p.plotId === this.selectedPlotId) || null;
     const selectedBldg = selectedPlot?.building || null;
+    const hideSelectionCircleForCategory = (cat?: MergeBuildingCategory): boolean =>
+      cat === 'food_farm' ||
+      cat === 'lumber_mill' ||
+      cat === 'mill' ||
+      cat === 'stone_quarry' ||
+      cat === 'gold_mine';
 
     for (const plot of this.plots) {
       const ring = this.plotHighlightRingsMap.get(plot.plotId);
@@ -1628,17 +2308,34 @@ export class InsideKingdom3D {
       const isSelected = plot.plotId === this.selectedPlotId;
       const isMatchingTwin =
         !isSelected &&
+        !plot.locked &&
+        !selectedPlot?.locked &&
         selectedBldg !== null &&
         plot.building !== null &&
         plot.building.category === selectedBldg.category &&
         plot.building.level === selectedBldg.level &&
         plot.building.level < plot.building.maxLevel;
 
+      const isConstructing = !plot.building && this.constructingPlotId === plot.plotId;
+      const isQueued = !plot.building && !isConstructing && this.queuedPlotIds.has(plot.plotId);
+
       if (isSelected) {
+        if (hideSelectionCircleForCategory(plot.building?.category)) {
+          ring.visible = false;
+        } else {
+          ring.visible = true;
+          (ring.material as THREE.MeshBasicMaterial).color.setHex(0xfacc15);
+          (ring.material as THREE.MeshBasicMaterial).opacity = 0.95;
+        }
+      } else if (isConstructing) {
         ring.visible = true;
-        (ring.material as THREE.MeshBasicMaterial).color.setHex(0xfacc15);
-        (ring.material as THREE.MeshBasicMaterial).opacity = 0.95;
-      } else if (isMatchingTwin) {
+        (ring.material as THREE.MeshBasicMaterial).color.setHex(0xf59e0b);
+        (ring.material as THREE.MeshBasicMaterial).opacity = 0.92;
+      } else if (isQueued) {
+        ring.visible = true;
+        (ring.material as THREE.MeshBasicMaterial).color.setHex(0x38bdf8);
+        (ring.material as THREE.MeshBasicMaterial).opacity = 0.78;
+      } else if (isMatchingTwin && !hideSelectionCircleForCategory(selectedBldg?.category)) {
         ring.visible = true;
         (ring.material as THREE.MeshBasicMaterial).color.setHex(0x4ade80);
         (ring.material as THREE.MeshBasicMaterial).opacity = 0.92;
@@ -1647,14 +2344,13 @@ export class InsideKingdom3D {
       }
 
       const labelKey = plot.building
-        ? `${plot.building.category}|${plot.building.level}|${plot.building.powerBonus}|${isMatchingTwin ? 1 : 0}`
-        : `empty|${selectedBldg ? 1 : 0}`;
+        ? `${plot.building.category}|${plot.building.level}|${plot.building.powerBonus}|${isMatchingTwin ? 1 : 0}|${plot.locked ? 1 : 0}|${isSelected ? 1 : 0}`
+        : `empty|${plot.zone}|${isConstructing ? 'c' : isQueued ? 'q' : '0'}`;
       if (this.plotLabelKeysMap.get(plot.plotId) === labelKey && this.plotLabelSpritesMap.has(plot.plotId)) {
         continue;
       }
       this.plotLabelKeysMap.set(plot.plotId, labelKey);
 
-      // Rebuild label sprite only when level, power, or merge-candidate state actually changes
       const oldSprite = this.plotLabelSpritesMap.get(plot.plotId);
       if (oldSprite) {
         plotGroup.remove(oldSprite);
@@ -1664,38 +2360,87 @@ export class InsideKingdom3D {
 
       if (plot.building) {
         const b = plot.building;
-        const borderColor =
-          b.category === 'barracks'
-            ? '#f87171'
-            : b.category === 'tower'
-              ? '#facc15'
-              : b.category === 'shrine'
-                ? '#c084fc'
-                : '#38bdf8';
+        if (plot.locked) {
+          // Always-visible Dark-Slate Banner matching Reference Image 2
+          const sprite = this.createReferenceLabelSprite(BUILDING_TEMPLATES[b.category].labelName);
+          const labelY =
+            b.category === 'watch_tower' ? 23.0 : b.category === 'wall_gate' ? 14.8 : b.category === 'alliance_hall' ? 14.2 : 10.6;
+          sprite.position.set(0, labelY, 0);
+          sprite.scale.set(11.4, 2.9, 1);
+          plotGroup.add(sprite);
+          this.plotLabelSpritesMap.set(plot.plotId, sprite);
+        } else {
+          const borderColor =
+            b.category === 'barracks'
+              ? '#f87171'
+              : b.category === 'gold_mine'
+                ? '#facc15'
+                : b.category === 'food_farm'
+                  ? '#4ade80'
+                  : b.category === 'stone_quarry'
+                    ? '#94a3b8'
+                    : '#38bdf8';
 
-        const titleText = `${b.icon} Lv.${b.level} ${BUILDING_TEMPLATES[b.category].baseName}`;
-        const subText = isMatchingTwin
-          ? `✨ CLICK TO MERGE → LV.${b.level + 1}!`
-          : `⚡ ${b.powerBonus.toLocaleString()} PWR`;
+          const titleText = `${b.icon} Lv.${b.level} ${BUILDING_TEMPLATES[b.category].labelName}`;
+          const subText = isMatchingTwin
+            ? `✨ CLICK TO MERGE → LV.${b.level + 1}!`
+            : `⚡ ${b.powerBonus.toLocaleString()} PWR`;
 
-        const sprite = this.createBadgeSprite(titleText, subText, borderColor, isMatchingTwin);
-        const topY = 8.2 + Math.min(b.level, 6) * 1.1;
-        sprite.position.set(0, topY, 0);
-        sprite.scale.set(12.2, 3.05, 1);
-        plotGroup.add(sprite);
-        this.plotLabelSpritesMap.set(plot.plotId, sprite);
+          const sprite = this.createBadgeSprite(titleText, subText, borderColor, isMatchingTwin);
+          const topY = 7.4 + Math.min(b.level, 6) * 0.95;
+          sprite.position.set(0, topY, 0);
+          sprite.scale.set(11.2, 2.8, 1);
+          plotGroup.add(sprite);
+          this.plotLabelSpritesMap.set(plot.plotId, sprite);
+        }
       } else {
+        const outerNum = plot.zone === 'outer_south' ? plot.slotIndex - 7 : plot.slotIndex + 1;
         const emptySprite = this.createBadgeSprite(
-          `➕ Empty Plot #${plot.slotIndex + 1}`,
-          selectedBldg ? 'CLICK TO MOVE OR SUMMON' : 'CLICK TO SUMMON BUILDING',
-          '#38bdf8',
-          false
+          isConstructing
+            ? `🔨 Outer Area #${outerNum}`
+            : isQueued
+              ? `⏳ Outer Area #${outerNum}`
+              : plot.zone === 'outer_south'
+                ? `➕ Outer Area #${outerNum}`
+                : `➕ Plot #${plot.slotIndex + 1}`,
+          isConstructing
+            ? 'CONSTRUCTING NOW'
+            : isQueued
+              ? 'QUEUED FOR BUILD'
+              : plot.zone === 'outer_south'
+                ? 'BUILD FOOD · GOLD · LUMBER · STONE · BARRACKS'
+                : 'FORTIFIED INNER CITADEL',
+          isConstructing ? '#f59e0b' : isQueued ? '#fbbf24' : '#38bdf8',
+          isConstructing
         );
-        emptySprite.position.set(0, 4.2, 0);
-        emptySprite.scale.set(10.5, 2.6, 1);
+        emptySprite.position.set(0, isConstructing ? 6.2 : 3.8, 0);
+        emptySprite.scale.set(10.6, 2.65, 1);
         plotGroup.add(emptySprite);
         this.plotLabelSpritesMap.set(plot.plotId, emptySprite);
       }
+    }
+  }
+
+  public syncConstructionPlots(activePlotId: string | null, queuedPlotIds: string[]): void {
+    const prevActive = this.constructingPlotId;
+    const prevQueued = new Set(this.queuedPlotIds);
+    const nextQueued = new Set(queuedPlotIds);
+
+    this.constructingPlotId = activePlotId;
+    this.queuedPlotIds = nextQueued;
+
+    let changedAny = false;
+    for (const plot of this.plots) {
+      if (plot.building) continue;
+      const wasState = prevActive === plot.plotId ? 'c' : prevQueued.has(plot.plotId) ? 'q' : '0';
+      const nowState = activePlotId === plot.plotId ? 'c' : nextQueued.has(plot.plotId) ? 'q' : '0';
+      if (wasState !== nowState) {
+        this.rebuildPlot3DMesh(plot);
+        changedAny = true;
+      }
+    }
+    if (changedAny) {
+      this.refreshHighlightsAndLabels();
     }
   }
 
@@ -1722,8 +2467,12 @@ export class InsideKingdom3D {
 
   /**
    * Handle clicking on a 3D plot or the Keep in the 3D scene
+   * Note: Buildings inside the gate wall (plot.locked === true) cannot be removed or moved.
    */
-  public handlePlotClick(clickedId: string): {
+  public handlePlotClick(
+    clickedId: string,
+    fromUserClick = false
+  ): {
     action: 'selected' | 'merged' | 'moved';
     mergedBuildingName?: string;
     newLevel?: number;
@@ -1732,6 +2481,9 @@ export class InsideKingdom3D {
       this.selectedPlotId = 'keep';
       this.refreshHighlightsAndLabels();
       this.emitState();
+      if (fromUserClick) {
+        this.onInnerPlotActivate?.('keep', 'keep');
+      }
       return { action: 'selected' };
     }
 
@@ -1743,9 +2495,10 @@ export class InsideKingdom3D {
         ? this.plots.find((p) => p.plotId === this.selectedPlotId) || null
         : null;
 
-    // Check if sourcePlot and targetPlot are distinct and have matching (category, level)
     if (
       sourcePlot &&
+      !sourcePlot.locked &&
+      !targetPlot.locked &&
       sourcePlot.plotId !== targetPlot.plotId &&
       sourcePlot.building &&
       targetPlot.building &&
@@ -1756,7 +2509,6 @@ export class InsideKingdom3D {
       const nextLevel = targetPlot.building.level + 1;
       const category = targetPlot.building.category;
 
-      // Clear source plot and evolve target plot to nextLevel!
       sourcePlot.building = null;
       targetPlot.building = createBuildingData(category, nextLevel, `${targetPlot.slotIndex}`);
       this.selectedPlotId = targetPlot.plotId;
@@ -1785,23 +2537,26 @@ export class InsideKingdom3D {
       };
     }
 
-    // Otherwise select the clicked plot
     this.selectedPlotId = targetPlot.plotId;
     this.refreshHighlightsAndLabels();
     this.emitState();
+    if (fromUserClick && targetPlot.locked && targetPlot.building) {
+      this.onInnerPlotActivate?.(targetPlot.plotId, targetPlot.building.category);
+    }
     return { action: 'selected' };
   }
 
   /**
-   * Merge the currently selected plot with its first matching twin on the courtyard
+   * Merge the currently selected outer plot with its first matching twin outside the gate
    */
   public mergeSelectedWithMatchingTwin(): boolean {
     if (!this.selectedPlotId || this.selectedPlotId === 'keep') return false;
     const sourcePlot = this.plots.find((p) => p.plotId === this.selectedPlotId);
-    if (!sourcePlot || !sourcePlot.building) return false;
+    if (!sourcePlot || !sourcePlot.building || sourcePlot.locked) return false;
 
     const twinPlot = this.plots.find(
       (p) =>
+        !p.locked &&
         p.plotId !== sourcePlot.plotId &&
         p.building &&
         p.building.category === sourcePlot.building!.category &&
@@ -1815,7 +2570,7 @@ export class InsideKingdom3D {
   }
 
   /**
-   * One-Click Auto-Merge All matching 3D building pairs across the courtyard
+   * One-Click Auto-Merge All matching unlocked outer 3D building pairs (inner-wall fortifications stay locked)
    */
   public autoMergeAll(): number {
     let mergesCount = 0;
@@ -1825,11 +2580,12 @@ export class InsideKingdom3D {
       foundPair = false;
       for (let i = 0; i < this.plots.length; i++) {
         const plotA = this.plots[i];
-        if (!plotA.building || plotA.building.level >= plotA.building.maxLevel) continue;
+        if (plotA.locked || !plotA.building || plotA.building.level >= plotA.building.maxLevel) continue;
 
         for (let j = i + 1; j < this.plots.length; j++) {
           const plotB = this.plots[j];
           if (
+            !plotB.locked &&
             plotB.building &&
             plotB.building.category === plotA.building.category &&
             plotB.building.level === plotA.building.level
@@ -1873,22 +2629,32 @@ export class InsideKingdom3D {
   }
 
   /**
-   * Construct / Summon a new Lv.1 3D building onto an empty courtyard plot
+   * Construct a new Lv.1 3D Barracks or Resource Production Mill onto any of the 20 Outer-Gate building plots.
+   * Inside-the-wall slots (zone === 'inner') are locked fortifications and cannot be built over, moved, or removed.
    */
   public constructBuilding(category: MergeBuildingCategory, preferredPlotId?: string): KingdomMergePlot | null {
+    const normalizedCat = normalizeOuterCategory(category);
     let targetPlot: KingdomMergePlot | undefined;
     if (preferredPlotId && preferredPlotId !== 'keep') {
       const candidate = this.plots.find((p) => p.plotId === preferredPlotId);
-      if (candidate && !candidate.building) {
+      if (candidate && !candidate.locked && !candidate.building && candidate.zone === 'outer_south') {
         targetPlot = candidate;
       }
     }
     if (!targetPlot) {
-      targetPlot = this.plots.find((p) => !p.building);
+      if (normalizedCat === 'barracks' || normalizedCat === 'food_farm') {
+        targetPlot =
+          this.plots.find((p) => !p.locked && !p.building && p.slotIndex >= 8 && p.slotIndex <= 17) ||
+          this.plots.find((p) => !p.locked && !p.building && p.zone === 'outer_south');
+      } else {
+        targetPlot =
+          this.plots.find((p) => !p.locked && !p.building && p.slotIndex >= 18 && p.slotIndex <= 27) ||
+          this.plots.find((p) => !p.locked && !p.building && p.zone === 'outer_south');
+      }
     }
     if (!targetPlot) return null;
 
-    targetPlot.building = createBuildingData(category, 1, `${targetPlot.slotIndex}`);
+    targetPlot.building = createBuildingData(normalizedCat, 1, `${targetPlot.slotIndex}`);
     this.selectedPlotId = targetPlot.plotId;
     this.rebuildPlot3DMesh(targetPlot);
     this.triggerPopAnimation(targetPlot.plotId);
@@ -1902,7 +2668,7 @@ export class InsideKingdom3D {
     );
     this.onMergeEffect?.(
       worldPos,
-      `🔨 BUILT Lv.1 ${BUILDING_TEMPLATES[category].baseName}!`,
+      `🔨 BUILT Lv.1 ${BUILDING_TEMPLATES[normalizedCat].baseName}!`,
       '#38bdf8'
     );
 
@@ -1910,7 +2676,29 @@ export class InsideKingdom3D {
   }
 
   /**
-   * Upgrade the Central Imperial Pagoda Keep
+   * Clear an unlocked Outer-Gate plot so a new production building or Barracks can be constructed.
+   * Buildings inside the gate wall (plot.locked === true) can NEVER be removed or moved.
+   */
+  public demolishOuterPlot(plotId: string): boolean {
+    const plot = this.plots.find((p) => p.plotId === plotId);
+    if (!plot || plot.locked || plot.zone !== 'outer_south' || !plot.building) {
+      return false;
+    }
+    const prevName = plot.building.name;
+    plot.building = null;
+    this.rebuildPlot3DMesh(plot);
+    this.refreshHighlightsAndLabels();
+    this.emitState();
+    this.onMergeEffect?.(
+      new THREE.Vector3(plot.position[0], plot.position[1] + 3.5, plot.position[2]),
+      `🧹 Cleared ${prevName}`,
+      '#94a3b8'
+    );
+    return true;
+  }
+
+  /**
+   * Upgrade the Central Royal Castle (Durbar)
    */
   public upgradeImperialKeep(): boolean {
     if (this.keepLevel >= this.keepMaxLevel) return false;
@@ -1923,20 +2711,15 @@ export class InsideKingdom3D {
       if (oldSprite.material.map) oldSprite.material.map.dispose();
       oldSprite.material.dispose();
     }
-    const keepSprite = this.createBadgeSprite(
-      `🏯 Lv.${this.keepLevel} Imperial Pagoda Keep`,
-      'SUPREME CITADEL THRONE',
-      '#facc15',
-      false
-    );
-    keepSprite.position.set(0, 28.2, 0);
-    keepSprite.scale.set(16, 4.0, 1);
+    const keepSprite = this.createReferenceLabelSprite('Castle', `Lv.${this.keepLevel}`);
+    keepSprite.position.set(0, 22.8, 0);
+    keepSprite.scale.set(11.6, 3.1, 1);
     this.keepGroup.add(keepSprite);
     this.plotLabelSpritesMap.set('keep', keepSprite);
 
     this.onMergeEffect?.(
       new THREE.Vector3(1600, 22, 1569),
-      `🏯 IMPERIAL KEEP UPGRADED TO LV.${this.keepLevel}!`,
+      `🏯 ROYAL CASTLE UPGRADED TO LV.${this.keepLevel}!`,
       '#fef08a'
     );
 
@@ -1945,7 +2728,607 @@ export class InsideKingdom3D {
   }
 
   /**
-   * Frame animation update for 3D courtyard buildings (waterwheels, rings, banners, shadows, pop-in scale)
+   * 5. Living Kingdom Details:
+   * - Continuous Gurkha Gate Patrols + Train-triggered Reinforcement Squads marching out the South Gate
+   * - Villagers & Wheeled Harvest Carts along the Outer Gate Road & Mill Yard
+   * - Pooled Warm Chimney Smoke Wisps above Mills & Imperial Keep hearth
+   * - Floating Golden-Lime Fireflies above Vegetable Gardens, Maples, and Shrines
+   */
+  private initLivingKingdomDetails(baseY: number) {
+    const livingGroup = new THREE.Group();
+    const tunicMat = new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.72 });
+    const armorMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.55, metalness: 0.45 });
+    const brassMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.3, metalness: 0.85 });
+    const skinMat = new THREE.MeshStandardMaterial({ color: 0xd9a077, roughness: 0.78 });
+    const spearMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.35, metalness: 0.75 });
+    const cartWoodMat = new THREE.MeshStandardMaterial({ color: 0x7c4a26, roughness: 0.82 });
+    const sackMat = new THREE.MeshStandardMaterial({ color: 0xd6b88d, roughness: 0.9 });
+    const pumpkinCargoMat = new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.65 });
+
+    const legGeo = new THREE.BoxGeometry(0.2, 0.55, 0.2);
+    const armGeo = new THREE.BoxGeometry(0.16, 0.5, 0.16);
+    const torsoGeo = new THREE.BoxGeometry(0.5, 0.62, 0.32);
+    const headGeo = new THREE.SphereGeometry(0.22, 8, 7);
+    const helmetGeo = new THREE.ConeGeometry(0.28, 0.24, 8);
+    const spearGeo = new THREE.CylinderGeometry(0.03, 0.03, 1.45, 5);
+    const shieldGeo = new THREE.CylinderGeometry(0.26, 0.26, 0.08, 8);
+
+    const buildSoldier = (isOfficer: boolean, withBanner = false) => {
+      const g = new THREE.Group();
+      const leftLeg = new THREE.Mesh(legGeo, armorMat);
+      leftLeg.position.set(-0.13, 0.28, 0);
+      leftLeg.castShadow = true;
+      g.add(leftLeg);
+
+      const rightLeg = new THREE.Mesh(legGeo, armorMat);
+      rightLeg.position.set(0.13, 0.28, 0);
+      rightLeg.castShadow = true;
+      g.add(rightLeg);
+
+      const torso = new THREE.Mesh(torsoGeo, tunicMat);
+      torso.position.y = 0.84;
+      torso.castShadow = true;
+      g.add(torso);
+
+      const leftArm = new THREE.Mesh(armGeo, tunicMat);
+      leftArm.position.set(-0.34, 0.84, 0);
+      const shield = new THREE.Mesh(shieldGeo, isOfficer ? brassMat : armorMat);
+      shield.rotation.z = Math.PI / 2;
+      shield.position.set(-0.08, -0.08, 0.14);
+      leftArm.add(shield);
+      g.add(leftArm);
+
+      const rightArm = new THREE.Mesh(armGeo, tunicMat);
+      rightArm.position.set(0.34, 0.84, 0);
+      if (withBanner) {
+        const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.05, 3.5, 6), brassMat);
+        pole.position.set(0.05, 1.25, 0.14);
+        rightArm.add(pole);
+        const flag = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 1.75), this.bannerMat);
+        flag.position.set(0.6, 2.05, 0.14);
+        flag.userData = { isDragonBanner: true, phase: 0.8 };
+        rightArm.add(flag);
+      } else {
+        const spear = new THREE.Mesh(spearGeo, spearMat);
+        spear.position.set(0.04, 0.25, 0.12);
+        rightArm.add(spear);
+      }
+      g.add(rightArm);
+
+      const head = new THREE.Mesh(headGeo, skinMat);
+      head.position.y = 1.32;
+      g.add(head);
+
+      const helmet = new THREE.Mesh(helmetGeo, isOfficer ? brassMat : armorMat);
+      helmet.position.y = 1.5;
+      g.add(helmet);
+
+      g.scale.setScalar(1.48);
+      return { group: g, leftLeg, rightLeg, leftArm, rightArm };
+    };
+
+    const villagerPalettes = [
+      new THREE.MeshStandardMaterial({ color: 0x0f766e, roughness: 0.8 }),
+      new THREE.MeshStandardMaterial({ color: 0xb45309, roughness: 0.8 }),
+      new THREE.MeshStandardMaterial({ color: 0x4338ca, roughness: 0.8 }),
+      new THREE.MeshStandardMaterial({ color: 0x4d7c0f, roughness: 0.8 }),
+    ];
+    const hatMat = new THREE.MeshStandardMaterial({ color: 0xe7c98e, roughness: 0.85 });
+    const hatGeo = new THREE.ConeGeometry(0.34, 0.18, 8);
+
+    const buildVillager = (seed: number) => {
+      const g = new THREE.Group();
+      const coatMat = villagerPalettes[seed % villagerPalettes.length];
+
+      const leftLeg = new THREE.Mesh(legGeo, armorMat);
+      leftLeg.position.set(-0.12, 0.28, 0);
+      g.add(leftLeg);
+
+      const rightLeg = new THREE.Mesh(legGeo, armorMat);
+      rightLeg.position.set(0.12, 0.28, 0);
+      g.add(rightLeg);
+
+      const torso = new THREE.Mesh(torsoGeo, coatMat);
+      torso.position.y = 0.82;
+      torso.castShadow = true;
+      g.add(torso);
+
+      const leftArm = new THREE.Mesh(armGeo, coatMat);
+      leftArm.position.set(-0.33, 0.82, 0);
+      g.add(leftArm);
+
+      const rightArm = new THREE.Mesh(armGeo, coatMat);
+      rightArm.position.set(0.33, 0.82, 0);
+      g.add(rightArm);
+
+      const head = new THREE.Mesh(headGeo, skinMat);
+      head.position.y = 1.28;
+      g.add(head);
+
+      const hat = new THREE.Mesh(hatGeo, hatMat);
+      hat.position.y = 1.46;
+      g.add(hat);
+
+      // Woven harvest pack on back
+      const pack = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.42, 0.24), sackMat);
+      pack.position.set(0, 0.86, -0.26);
+      g.add(pack);
+
+      return { group: g, leftLeg, rightLeg, leftArm, rightArm };
+    };
+
+    // A. Continuous Gate Patrols crossing Southern Moat Bridge & flanking outer road
+    const patrolRoutes: Array<{ waypoints: Array<[number, number]>; speed: number; progress: number; officer: boolean }> = [
+      {
+        waypoints: [
+          [1598.5, 1626],
+          [1598.5, 1646],
+          [1598.5, 1668],
+          [1586, 1676],
+          [1598.5, 1690],
+          [1599.5, 1668],
+          [1599.5, 1646],
+          [1599.5, 1626],
+        ],
+        speed: 0.044,
+        progress: 0.08,
+        officer: true,
+      },
+      {
+        waypoints: [
+          [1601.5, 1626],
+          [1601.5, 1646],
+          [1601.5, 1668],
+          [1601.5, 1712],
+          [1597.5, 1712],
+          [1597.5, 1668],
+          [1601.5, 1646],
+          [1601.5, 1626],
+        ],
+        speed: 0.042,
+        progress: 0.34,
+        officer: false,
+      },
+      {
+        waypoints: [
+          [1597.5, 1630],
+          [1597.5, 1668],
+          [1578, 1692],
+          [1596.5, 1692],
+          [1598.5, 1668],
+          [1598.5, 1646],
+          [1597.5, 1630],
+        ],
+        speed: 0.04,
+        progress: 0.62,
+        officer: false,
+      },
+      {
+        waypoints: [
+          [1600.5, 1624],
+          [1600.5, 1668],
+          [1601.5, 1724],
+          [1598.5, 1724],
+          [1598.5, 1668],
+          [1598.5, 1646],
+          [1600.5, 1624],
+        ],
+        speed: 0.044,
+        progress: 0.81,
+        officer: true,
+      },
+    ];
+
+    for (let i = 0; i < patrolRoutes.length; i++) {
+      const pr = patrolRoutes[i];
+      const s = buildSoldier(pr.officer, pr.officer && i === 0);
+      s.group.position.set(pr.waypoints[0][0], baseY, pr.waypoints[0][1]);
+      livingGroup.add(s.group);
+      this.gatePatrolUnits.push({
+        ...s,
+        waypoints: pr.waypoints,
+        speed: pr.speed,
+        progress: pr.progress,
+        phase: i * 1.4,
+      });
+    }
+
+    // B. Pre-allocated 5-Unit Bannered Reinforcement Squad Pool (marches out South Gate over Moat Bridge)
+    const squadFormationOffsets: Array<[number, number]> = [
+      [0, 0],
+      [-1.55, -1.7],
+      [1.55, -1.7],
+      [-1.55, -3.4],
+      [1.55, -3.4],
+    ];
+    for (let q = 0; q < 4; q++) {
+      const squadSoldiers: Array<{
+        group: THREE.Group;
+        leftLeg: THREE.Object3D;
+        rightLeg: THREE.Object3D;
+        leftArm: THREE.Object3D;
+        rightArm: THREE.Object3D;
+        offsetX: number;
+        offsetZ: number;
+        phase: number;
+      }> = [];
+      for (let k = 0; k < 5; k++) {
+        const s = buildSoldier(k === 0, k === 0);
+        s.group.visible = q === 0;
+        livingGroup.add(s.group);
+        squadSoldiers.push({
+          ...s,
+          offsetX: squadFormationOffsets[k][0],
+          offsetZ: squadFormationOffsets[k][1],
+          phase: k * 1.05 + q * 0.7,
+        });
+      }
+      this.trainSquadPool.push({
+        active: q === 0,
+        progress: q === 0 ? 0.05 : 0,
+        waypoints: [
+          [1600, 1612],
+          [1600, 1632],
+          [1600, 1646],
+          [1599, 1694],
+          [1598, 1756],
+        ],
+        soldiers: squadSoldiers,
+      });
+    }
+
+    // Pre-allocated Footstep Dust Puff Pool (for marching gate squads & patrols)
+    const dustGeo = new THREE.DodecahedronGeometry(0.42, 0);
+    for (let i = 0; i < 28; i++) {
+      const dMat = new THREE.MeshStandardMaterial({
+        color: i % 2 === 0 ? 0xd6c29f : 0xc2ab84,
+        roughness: 0.96,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      });
+      const dMesh = new THREE.Mesh(dustGeo, dMat);
+      dMesh.visible = false;
+      dMesh.castShadow = false;
+      dMesh.receiveShadow = false;
+      livingGroup.add(dMesh);
+      this.dustPool.push({
+        mesh: dMesh,
+        mat: dMat,
+        active: false,
+        life: 0,
+        maxLife: 0.85,
+        vx: 0,
+        vy: 0.75,
+        vz: 0,
+        baseScale: 0.65,
+      });
+    }
+
+    // C. Strolling Villagers on the Outer Gate Road & Production Yard (staying off water moat!)
+    const villagerRoutes: Array<{ waypoints: Array<[number, number]>; speed: number; progress: number }> = [
+      {
+        waypoints: [
+          [1603.5, 1668],
+          [1603.5, 1708],
+          [1618, 1708],
+          [1618, 1676],
+          [1603.5, 1668],
+        ],
+        speed: 0.036,
+        progress: 0.12,
+      },
+      {
+        waypoints: [
+          [1618, 1676],
+          [1618, 1724],
+          [1604, 1724],
+          [1604, 1676],
+          [1618, 1676],
+        ],
+        speed: 0.033,
+        progress: 0.48,
+      },
+      {
+        waypoints: [
+          [1602.5, 1668],
+          [1602.5, 1738],
+          [1604.5, 1738],
+          [1604.5, 1668],
+          [1602.5, 1668],
+        ],
+        speed: 0.038,
+        progress: 0.77,
+      },
+      {
+        waypoints: [
+          [1584, 1692],
+          [1603, 1692],
+          [1603, 1648],
+          [1601, 1668],
+          [1584, 1692],
+        ],
+        speed: 0.035,
+        progress: 0.31,
+      },
+    ];
+    for (let i = 0; i < villagerRoutes.length; i++) {
+      const vr = villagerRoutes[i];
+      const v = buildVillager(i);
+      v.group.position.set(vr.waypoints[0][0], baseY, vr.waypoints[0][1]);
+      livingGroup.add(v.group);
+      this.villagerUnits.push({
+        ...v,
+        waypoints: vr.waypoints,
+        speed: vr.speed,
+        progress: vr.progress,
+        phase: i * 1.9,
+      });
+    }
+
+    // D. Wheeled Harvest Carts rolling along Outer Gate Road & across Moat Bridge
+    const cartWheelGeo = new THREE.CylinderGeometry(0.42, 0.42, 0.14, 10);
+    cartWheelGeo.rotateZ(Math.PI / 2);
+    const cartBedGeo = new THREE.BoxGeometry(1.18, 0.36, 1.75);
+    const cartRailGeo = new THREE.BoxGeometry(0.08, 0.24, 1.75);
+
+    const buildHarvestCart = (seed: number) => {
+      const cartGroup = new THREE.Group();
+      const bed = new THREE.Mesh(cartBedGeo, cartWoodMat);
+      bed.position.y = 0.56;
+      bed.castShadow = true;
+      cartGroup.add(bed);
+
+      const railL = new THREE.Mesh(cartRailGeo, cartWoodMat);
+      railL.position.set(-0.55, 0.84, 0);
+      cartGroup.add(railL);
+      const railR = new THREE.Mesh(cartRailGeo, cartWoodMat);
+      railR.position.set(0.55, 0.84, 0);
+      cartGroup.add(railR);
+
+      const sack1 = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.35, 0.58), sackMat);
+      sack1.position.set(-0.22, 0.86, -0.3);
+      cartGroup.add(sack1);
+      const sack2 = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.32, 0.52), sackMat);
+      sack2.position.set(0.24, 0.84, -0.22);
+      cartGroup.add(sack2);
+      const p1 = new THREE.Mesh(new THREE.SphereGeometry(0.24, 8, 6), pumpkinCargoMat);
+      p1.position.set(-0.18, 0.88, 0.38);
+      cartGroup.add(p1);
+      const p2 = new THREE.Mesh(new THREE.SphereGeometry(0.21, 8, 6), pumpkinCargoMat);
+      p2.position.set(0.22, 0.86, 0.42);
+      cartGroup.add(p2);
+
+      const wheelL = new THREE.Mesh(cartWheelGeo, cartWoodMat);
+      wheelL.position.set(-0.68, 0.42, 0);
+      wheelL.castShadow = true;
+      cartGroup.add(wheelL);
+
+      const wheelR = new THREE.Mesh(cartWheelGeo, cartWoodMat);
+      wheelR.position.set(0.68, 0.42, 0);
+      wheelR.castShadow = true;
+      cartGroup.add(wheelR);
+
+      const driver = buildVillager(seed + 2);
+      driver.group.position.set(0, 0, 1.32);
+      cartGroup.add(driver.group);
+
+      return {
+        group: cartGroup,
+        wheelL,
+        wheelR,
+        driverLeftLeg: driver.leftLeg,
+        driverRightLeg: driver.rightLeg,
+      };
+    };
+
+    const cartConfigs: Array<{ waypoints: Array<[number, number]>; speed: number; progress: number }> = [
+      {
+        waypoints: [
+          [1602.4, 1646],
+          [1602.4, 1740],
+          [1618, 1740],
+          [1618, 1676],
+          [1602.4, 1668],
+          [1602.4, 1646],
+        ],
+        speed: 0.022,
+        progress: 0.05,
+      },
+      {
+        waypoints: [
+          [1597.6, 1740],
+          [1597.6, 1646],
+          [1602.4, 1646],
+          [1602.4, 1740],
+          [1597.6, 1740],
+        ],
+        speed: 0.021,
+        progress: 0.55,
+      },
+    ];
+    for (let i = 0; i < cartConfigs.length; i++) {
+      const cc = cartConfigs[i];
+      const cart = buildHarvestCart(i);
+      cart.group.position.set(cc.waypoints[0][0], baseY, cc.waypoints[0][1]);
+      livingGroup.add(cart.group);
+      this.harvestCartUnits.push({
+        ...cart,
+        waypoints: cc.waypoints,
+        speed: cc.speed,
+        progress: cc.progress,
+      });
+    }
+
+    // E. Pre-allocated Warm Chimney Smoke Puff Pool (zero runtime material/geometry allocations)
+    const smokeGeo = new THREE.DodecahedronGeometry(0.45, 1);
+    for (let i = 0; i < 20; i++) {
+      const mat = new THREE.MeshStandardMaterial({
+        color: i % 2 === 0 ? 0xf5efe6 : 0xe2e8f0,
+        roughness: 0.95,
+        transparent: true,
+        opacity: 0.0,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(smokeGeo, mat);
+      mesh.visible = false;
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
+      livingGroup.add(mesh);
+      this.smokePool.push({
+        mesh,
+        mat,
+        active: false,
+        life: 0,
+        maxLife: 2.6,
+        vx: 0,
+        vy: 1.6,
+        vz: 0,
+        baseScale: 0.7,
+      });
+    }
+
+    // F. Floating Fireflies near Vegetable Gardens, Maples, and Shrines
+    const fireflyCenters: Array<[number, number, number]> = [
+      [1565, baseY + 1.8, 1569],
+      [1635, baseY + 1.8, 1569],
+      [1561, baseY + 1.8, 1631],
+      [1639, baseY + 1.8, 1631],
+      [1618, baseY + 3.2, 1588],
+      [1634, baseY + 3.2, 1588],
+      [1618, baseY + 3.2, 1614],
+      [1634, baseY + 3.2, 1614],
+      [1627, baseY + 1.8, 1654],
+      [1627, baseY + 1.8, 1695],
+      [1573, baseY + 1.8, 1695],
+    ];
+    const fireflyCount = 66;
+    const fPositions = new Float32Array(fireflyCount * 3);
+    this.fireflyBasePos = new Float32Array(fireflyCount * 3);
+    this.fireflyPhase = new Float32Array(fireflyCount);
+
+    for (let i = 0; i < fireflyCount; i++) {
+      const anchor = fireflyCenters[i % fireflyCenters.length];
+      const ang = (i * 2.39996) % (Math.PI * 2);
+      const rad = 1.4 + ((i * 7) % 5) * 0.75;
+      const bx = anchor[0] + Math.cos(ang) * rad;
+      const by = anchor[1] + ((i % 4) - 1) * 0.65;
+      const bz = anchor[2] + Math.sin(ang) * rad;
+      this.fireflyBasePos[i * 3] = bx;
+      this.fireflyBasePos[i * 3 + 1] = by;
+      this.fireflyBasePos[i * 3 + 2] = bz;
+      fPositions[i * 3] = bx;
+      fPositions[i * 3 + 1] = by;
+      fPositions[i * 3 + 2] = bz;
+      this.fireflyPhase[i] = i * 0.85;
+    }
+
+    const fireflyGeo = new THREE.BufferGeometry();
+    this.fireflyPosAttr = new THREE.BufferAttribute(fPositions, 3);
+    fireflyGeo.setAttribute('position', this.fireflyPosAttr);
+
+    const glowCanvas = document.createElement('canvas');
+    glowCanvas.width = 64;
+    glowCanvas.height = 64;
+    const gCtx = glowCanvas.getContext('2d');
+    if (gCtx) {
+      const grad = gCtx.createRadialGradient(32, 32, 2, 32, 32, 30);
+      grad.addColorStop(0, 'rgba(255, 252, 200, 1)');
+      grad.addColorStop(0.35, 'rgba(234, 248, 110, 0.85)');
+      grad.addColorStop(1, 'rgba(190, 242, 100, 0)');
+      gCtx.fillStyle = grad;
+      gCtx.fillRect(0, 0, 64, 64);
+    }
+    const glowTex = new THREE.CanvasTexture(glowCanvas);
+    glowTex.colorSpace = THREE.SRGBColorSpace;
+    this.fireflyMat = new THREE.PointsMaterial({
+      map: glowTex,
+      color: 0xfef08a,
+      size: 1.05,
+      transparent: true,
+      opacity: 0.85,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      sizeAttenuation: true,
+    });
+    this.fireflyPoints = new THREE.Points(fireflyGeo, this.fireflyMat);
+    this.fireflyPoints.renderOrder = 12;
+    livingGroup.add(this.fireflyPoints);
+
+    this.rootGroup.add(livingGroup);
+  }
+
+  /**
+   * Sample a closed or open polyline waypoint path without allocating vectors
+   */
+  private sampleWaypointPath(
+    waypoints: Array<[number, number]>,
+    progress: number,
+    outObj: THREE.Object3D,
+    baseY: number
+  ) {
+    const segCount = waypoints.length - 1;
+    if (segCount <= 0) return;
+    const clamped = Math.max(0, Math.min(0.9999, progress));
+    const scaled = clamped * segCount;
+    const idx = Math.min(segCount - 1, Math.floor(scaled));
+    const localT = scaled - idx;
+    const p0 = waypoints[idx];
+    const p1 = waypoints[idx + 1];
+    const nx = p0[0] + (p1[0] - p0[0]) * localT;
+    const nz = p0[1] + (p1[1] - p0[1]) * localT;
+    outObj.position.set(nx, baseY, nz);
+    const dx = p1[0] - p0[0];
+    const dz = p1[1] - p0[1];
+    if (dx * dx + dz * dz > 0.0001) {
+      outObj.rotation.y = Math.atan2(dx, dz);
+    }
+  }
+
+  /**
+   * Spawn a trained 5-unit bannered reinforcement squad marching out from inside the Castle Gate
+   */
+  public dispatchTrainedTroops(slotIndex: number, count: number) {
+    let squad = this.trainSquadPool.find((s) => !s.active);
+    if (!squad) {
+      squad = this.trainSquadPool[0];
+    }
+    if (!squad) return;
+
+    const plot = this.plots[slotIndex];
+    const laneOffset = ((slotIndex % 3) - 1) * 1.35;
+    squad.active = true;
+    squad.progress = 0;
+    squad.waypoints = [
+      [1600 + laneOffset * 0.35, 1612],
+      [1600 + laneOffset * 0.45, 1632],
+      [1600 + laneOffset * 0.55, 1646],
+      [1599 + laneOffset, 1694],
+      [1598 + laneOffset, 1756],
+    ];
+    for (let i = 0; i < squad.soldiers.length; i++) {
+      const s = squad.soldiers[i];
+      s.group.visible = true;
+      s.group.position.set(
+        squad.waypoints[0][0] + s.offsetX,
+        10.0,
+        squad.waypoints[0][1] + s.offsetZ
+      );
+    }
+
+    if (plot) {
+      this.triggerPopAnimation(plot.plotId);
+    }
+    const fxPos = new THREE.Vector3(1600, 15.2, 1646);
+    this.onMergeEffect?.(
+      fxPos,
+      `🗡️ +${count.toLocaleString()} TROOPS MARCHING FROM GATE!`,
+      '#4ade80'
+    );
+  }
+
+  /**
+   * Frame animation update for 3D courtyard buildings (waterwheels, rings, banners, shadows, pop-in scale, living kingdom details)
    */
   public update(delta: number, elapsed: number, shadowState?: ShadowProjectionState) {
     if (shadowState) {
@@ -1978,18 +3361,231 @@ export class InsideKingdom3D {
     for (let i = 0; i < this.animPrayerFlags.length; i++) {
       this.animPrayerFlags[i].rotation.z = Math.sin(elapsed * 4.0) * 0.1;
     }
+    for (let i = 0; i < this.animMapleCanopies.length; i++) {
+      const mc = this.animMapleCanopies[i];
+      mc.obj.rotation.z = mc.baseRotZ + Math.sin(elapsed * 1.55 + mc.phase) * 0.032;
+    }
 
-    // Process elastic scale-pop animations preserving tier baseScale
+    // Process elastic scale-pop animations preserving tier baseScale & breathing blend
     for (let i = this.activePopAnimations.length - 1; i >= 0; i--) {
       const anim = this.activePopAnimations[i];
       anim.elapsed += delta;
       const t = Math.min(1, anim.elapsed / anim.duration);
       const bounce = 1 + Math.sin(t * Math.PI) * 0.32;
-      anim.group.scale.setScalar(anim.baseScale * bounce);
+      anim.group.userData.popBounce = bounce;
+      if (!anim.group.userData.isPlotBuilding) {
+        anim.group.scale.setScalar(anim.baseScale * bounce);
+      }
       if (t >= 1) {
-        anim.group.scale.setScalar(anim.baseScale);
+        anim.group.userData.popBounce = 1;
+        if (!anim.group.userData.isPlotBuilding) {
+          anim.group.scale.setScalar(anim.baseScale);
+        }
         this.activePopAnimations.splice(i, 1);
       }
+    }
+
+    // Keep Royal Castle (Durbar) & Inner Citadel structures strictly upright & straight
+    this.keepBodyGroup.scale.set(1, 1, 1);
+    this.keepBodyGroup.rotation.set(0, 0, 0);
+
+    // Subtle staggered breathing (strictly upright without tilt) for outer plot buildings
+    for (let i = 0; i < this.animPlotBuildings.length; i++) {
+      const pb = this.animPlotBuildings[i];
+      const bounce = Number(pb.group.userData.popBounce || 1);
+      const b = Math.sin(elapsed * pb.speed + pb.phase) * pb.breathAmp;
+      const sXZ = pb.baseScale * bounce * (1 - b * 0.4);
+      const sY = pb.baseScale * bounce * (1 + b);
+      pb.group.scale.set(sXZ, sY, sXZ);
+      pb.group.rotation.set(0, 0, 0);
+    }
+
+    let shouldLiftGate = false;
+
+    // Continuous Gate Patrols
+    for (let i = 0; i < this.gatePatrolUnits.length; i++) {
+      const u = this.gatePatrolUnits[i];
+      u.progress = (u.progress + delta * u.speed) % 1;
+      this.sampleWaypointPath(u.waypoints, u.progress, u.group, 10.0);
+      if (Math.abs(u.group.position.z - 1646) < 22 && Math.abs(u.group.position.x - 1600) < 12) {
+        shouldLiftGate = true;
+      }
+      const stride = Math.sin(elapsed * 9.0 + u.phase) * 0.52;
+      u.leftLeg.rotation.x = stride;
+      u.rightLeg.rotation.x = -stride;
+      u.leftArm.rotation.x = -stride * 0.65;
+      u.rightArm.rotation.x = stride * 0.65;
+    }
+
+    // 5-Unit Bannered Reinforcement Squads marching out the Castle Gate + Dust Trail
+    this.dustSpawnTimer += delta;
+    const emitDust = this.dustSpawnTimer >= 0.14;
+    if (emitDust) this.dustSpawnTimer = 0;
+
+    for (let q = 0; q < this.trainSquadPool.length; q++) {
+      const sq = this.trainSquadPool[q];
+      if (!sq.active) continue;
+      sq.progress += delta * 0.13;
+      if (sq.progress >= 1) {
+        sq.active = false;
+        for (let k = 0; k < sq.soldiers.length; k++) {
+          sq.soldiers[k].group.visible = false;
+        }
+        continue;
+      }
+      for (let k = 0; k < sq.soldiers.length; k++) {
+        const s = sq.soldiers[k];
+        this.sampleWaypointPath(sq.waypoints, sq.progress, s.group, 10.0);
+        s.group.position.x += s.offsetX;
+        s.group.position.z += s.offsetZ;
+        if (Math.abs(s.group.position.z - 1646) < 24) {
+          shouldLiftGate = true;
+        }
+        const stride = Math.sin(elapsed * 10.5 + s.phase) * 0.58;
+        s.leftLeg.rotation.x = stride;
+        s.rightLeg.rotation.x = -stride;
+        s.leftArm.rotation.x = -stride * 0.7;
+        s.rightArm.rotation.x = stride * 0.7;
+
+        if (emitDust && (k === 0 || k === 3 || k === 4)) {
+          for (let di = 0; di < this.dustPool.length; di++) {
+            const d = this.dustPool[di];
+            if (!d.active) {
+              this.dustSeed++;
+              d.active = true;
+              d.life = 0;
+              d.maxLife = 0.75 + (this.dustSeed % 3) * 0.12;
+              d.vx = (((this.dustSeed * 17) % 10) - 5) * 0.14;
+              d.vy = 0.75 + (this.dustSeed % 3) * 0.18;
+              d.vz = -0.35 - (this.dustSeed % 3) * 0.12;
+              d.baseScale = 0.65 + (this.dustSeed % 3) * 0.14;
+              d.mesh.position.set(s.group.position.x, 10.22, s.group.position.z - 0.35);
+              d.mesh.scale.setScalar(d.baseScale);
+              d.mat.opacity = 0.56;
+              d.mesh.visible = true;
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    // Smoothly hoist & lower Southern Gatehouse Wrought-Iron Portcullis
+    if (this.gatePortcullisGroup) {
+      this.gatePortcullisLift = THREE.MathUtils.damp(
+        this.gatePortcullisLift,
+        shouldLiftGate ? 1 : 0,
+        shouldLiftGate ? 6.0 : 3.2,
+        delta
+      );
+      this.gatePortcullisGroup.position.y = this.gatePortcullisLift * 6.8;
+    }
+
+    // Update pooled Marching Dust Puffs
+    for (let i = 0; i < this.dustPool.length; i++) {
+      const d = this.dustPool[i];
+      if (!d.active) continue;
+      d.life += delta;
+      const t = d.life / d.maxLife;
+      if (t >= 1) {
+        d.active = false;
+        d.mesh.visible = false;
+        continue;
+      }
+      d.mesh.position.x += d.vx * delta;
+      d.mesh.position.y += d.vy * delta;
+      d.mesh.position.z += d.vz * delta;
+      d.mesh.scale.setScalar(d.baseScale + t * 1.45);
+      d.mat.opacity = Math.max(0, (1 - t) * 0.54);
+    }
+
+    // Villagers along the Outer Gate Road & Mill Yard
+    for (let i = 0; i < this.villagerUnits.length; i++) {
+      const v = this.villagerUnits[i];
+      v.progress = (v.progress + delta * v.speed) % 1;
+      this.sampleWaypointPath(v.waypoints, v.progress, v.group, 10.0);
+      const stride = Math.sin(elapsed * 7.5 + v.phase) * 0.42;
+      v.leftLeg.rotation.x = stride;
+      v.rightLeg.rotation.x = -stride;
+      v.leftArm.rotation.x = -stride * 0.55;
+      v.rightArm.rotation.x = stride * 0.55;
+    }
+
+    // Wheeled Harvest Carts
+    for (let i = 0; i < this.harvestCartUnits.length; i++) {
+      const c = this.harvestCartUnits[i];
+      c.progress = (c.progress + delta * c.speed) % 1;
+      this.sampleWaypointPath(c.waypoints, c.progress, c.group, 10.0);
+      c.wheelL.rotation.x += delta * 3.8;
+      c.wheelR.rotation.x += delta * 3.8;
+      const stride = Math.sin(elapsed * 6.5 + i * 2.0) * 0.36;
+      c.driverLeftLeg.rotation.x = stride;
+      c.driverRightLeg.rotation.x = -stride;
+    }
+
+    // Warm Chimney Smoke Wisps from Active Mill Furnaces & Keep Hearth
+    if (this.animSmokeVents.length > 0) {
+      this.smokeSpawnTimer += delta;
+      if (this.smokeSpawnTimer >= 0.24) {
+        this.smokeSpawnTimer = 0;
+        let slot: (typeof this.smokePool)[number] | null = null;
+        for (let i = 0; i < this.smokePool.length; i++) {
+          if (!this.smokePool[i].active) {
+            slot = this.smokePool[i];
+            break;
+          }
+        }
+        if (slot) {
+          const vent = this.animSmokeVents[this.smokeEmitterIdx % this.animSmokeVents.length];
+          this.smokeEmitterIdx++;
+          vent.getWorldPosition(this._tempVentPos);
+          slot.active = true;
+          slot.life = 0;
+          slot.maxLife = 2.4 + (this.smokeEmitterIdx % 3) * 0.35;
+          slot.vx = 0.28 + Math.sin(elapsed * 0.8 + this.smokeEmitterIdx) * 0.14;
+          slot.vy = 1.55 + (this.smokeEmitterIdx % 4) * 0.18;
+          slot.vz = -0.18 + Math.cos(elapsed * 0.7 + this.smokeEmitterIdx) * 0.12;
+          slot.baseScale = 0.65 + (this.smokeEmitterIdx % 3) * 0.15;
+          slot.mesh.position.copy(this._tempVentPos);
+          slot.mesh.scale.setScalar(slot.baseScale);
+          slot.mat.opacity = 0.52;
+          slot.mesh.visible = true;
+        }
+      }
+    }
+
+    for (let i = 0; i < this.smokePool.length; i++) {
+      const p = this.smokePool[i];
+      if (!p.active) continue;
+      p.life += delta;
+      const t = p.life / p.maxLife;
+      if (t >= 1) {
+        p.active = false;
+        p.mesh.visible = false;
+        continue;
+      }
+      p.mesh.position.x += p.vx * delta;
+      p.mesh.position.y += p.vy * delta;
+      p.mesh.position.z += p.vz * delta;
+      p.mesh.rotation.y += delta * 0.9;
+      const sc = p.baseScale + t * 1.45;
+      p.mesh.scale.setScalar(sc);
+      p.mat.opacity = Math.max(0, Math.sin(t * Math.PI) * 0.48);
+    }
+
+    // Floating Fireflies near Vegetable Gardens, Maples, and Shrines
+    if (this.fireflyPosAttr && this.fireflyMat) {
+      const arr = this.fireflyPosAttr.array as Float32Array;
+      const count = this.fireflyPhase.length;
+      for (let i = 0; i < count; i++) {
+        const ph = this.fireflyPhase[i];
+        const i3 = i * 3;
+        arr[i3] = this.fireflyBasePos[i3] + Math.sin(elapsed * 1.35 + ph) * 1.15;
+        arr[i3 + 1] = this.fireflyBasePos[i3 + 1] + Math.sin(elapsed * 1.9 + ph * 1.3) * 0.58;
+        arr[i3 + 2] = this.fireflyBasePos[i3 + 2] + Math.cos(elapsed * 1.15 + ph * 0.8) * 1.15;
+      }
+      this.fireflyPosAttr.needsUpdate = true;
+      this.fireflyMat.opacity = 0.62 + Math.sin(elapsed * 2.8) * 0.24;
     }
   }
 }

@@ -19,13 +19,21 @@ export interface CameraControllerOptions {
   initialTarget?: [number, number, number];
   minZoom?: number;
   maxZoom?: number;
-  onUpdate?: (info: { x: number; y: number; z: number; zoom: number }) => void;
+  onUpdate?: (info: {
+    x: number;
+    y: number;
+    z: number;
+    zoom: number;
+    yaw: number;
+    minZoom?: number;
+    maxZoom?: number;
+  }) => void;
   onSelectObject?: (obj: THREE.Object3D | null, screenPos: { x: number; y: number } | null) => void;
   pickableObjects?: THREE.Object3D[];
 }
 
 export class CameraController {
-  public camera: THREE.PerspectiveCamera;
+  public camera: THREE.OrthographicCamera;
   private domElement: HTMLElement;
   private terrainGenerator: TerrainGenerator | null;
 
@@ -34,18 +42,28 @@ export class CameraController {
   private desiredTarget = new THREE.Vector3(1600, 10, 1568);
   private homeCoords = { x: 1600, z: 1568 };
 
-  // Zoom management (Scale factor: 0.023x [Zoom Out 100 full 3200x3200 realm] to 3.2x deep tactical corner zoom)
-  public zoom = 0.5016;
-  private desiredZoom = 0.5016;
-  public minZoom = 0.023;
-  public maxZoom = 3.2;
+  // Zoom management:
+  // - World Land mode dynamically caps maxZoom/minZoom so reference world assets (~14m) render 50px max down to 25px min.
+  // - Inside Kingdom mode keeps 0.24x..3.2x zoom for detailed courtyard inspection.
+  public static readonly WORLD_ASSET_MAX_PX = 50;
+  public static readonly WORLD_ASSET_MIN_PX = 25;
+  public static readonly WORLD_ASSET_REF_METERS = 14.0;
+  public zoom = 0.27;
+  private desiredZoom = 0.27;
+  public minZoom = 0.135;
+  public maxZoom = 0.27;
 
-  // Screen-Focused Viewing Angles:
+  // True 2.5D Orthographic Isometric Viewing Angles:
+  // Classic 45-deg southeast azimuth (yaw = PI/4) & atan(1/sqrt(2)) (~35.264 deg) isometric elevation
+  public static readonly ISO_YAW = Math.PI / 4;
+  public static readonly ISO_PITCH = Math.atan(Math.SQRT1_2); // ~0.61548 rad (35.264°)
   private readonly BASE_DISTANCE = 96;
-  private pitch = 0.72;
-  private desiredPitch = 0.72;
-  private yaw = 0.0;
-  private desiredYaw = 0.0;
+  private readonly BASE_ORTHO_HALF_HEIGHT = 30.25;
+  private readonly ORTHO_CAM_OFFSET = 1800;
+  private pitch = CameraController.ISO_PITCH;
+  private desiredPitch = CameraController.ISO_PITCH;
+  private yaw = CameraController.ISO_YAW;
+  private desiredYaw = CameraController.ISO_YAW;
 
   // Single-pointer & Multi-touch Input states (Full Mobile Touch Support)
   private isPointerDown = false;
@@ -66,7 +84,15 @@ export class CameraController {
   private resizeObserver: ResizeObserver | null = null;
 
   // Callbacks
-  private onUpdate?: (info: { x: number; y: number; z: number; zoom: number }) => void;
+  private onUpdate?: (info: {
+    x: number;
+    y: number;
+    z: number;
+    zoom: number;
+    yaw: number;
+    minZoom?: number;
+    maxZoom?: number;
+  }) => void;
   private onSelectObject?: (obj: THREE.Object3D | null, screenPos: { x: number; y: number } | null) => void;
   private pickableObjects: THREE.Object3D[] = [];
   private raycaster = new THREE.Raycaster();
@@ -84,6 +110,9 @@ export class CameraController {
   private lastReportedY = -9999;
   private lastReportedZ = -9999;
   private lastReportedZoom = -9999;
+  private lastReportedYaw = -9999;
+  private lastReportedMinZoom = -9999;
+  private lastReportedMaxZoom = -9999;
 
   constructor(options: CameraControllerOptions) {
     this.domElement = options.domElement;
@@ -100,8 +129,16 @@ export class CameraController {
       this.homeCoords = { x: options.initialTarget[0], z: options.initialTarget[2] };
     }
 
-    const aspect = (this.domElement.clientWidth || 16) / (this.domElement.clientHeight || 9);
-    this.camera = new THREE.PerspectiveCamera(35, aspect, 1.5, 24000);
+    this.syncZoomBounds();
+    this.zoom = this.maxZoom;
+    this.desiredZoom = this.maxZoom;
+
+    const w = Math.max(1, this.domElement.clientWidth || 16);
+    const h = Math.max(1, this.domElement.clientHeight || 9);
+    const aspect = w / h;
+    const halfH = this.BASE_ORTHO_HALF_HEIGHT / Math.max(0.01, this.zoom);
+    const halfW = halfH * aspect;
+    this.camera = new THREE.OrthographicCamera(-halfW, halfW, halfH, -halfH, -4000, 16000);
     this.domElement.style.touchAction = 'none';
     this.domElement.style.userSelect = 'none';
     (this.domElement.style as unknown as Record<string, string>).webkitUserSelect = 'none';
@@ -111,14 +148,38 @@ export class CameraController {
   }
 
   /**
-   * Keeps the camera target framed inside map corners dynamically according to zoom level:
-   * - When zoomed in (zoom >= 0.36), allows deep inspection down to 20m from all 4 green corners.
-   * - As zoom pulls out toward Zoom 100 (minZoom = 0.023), pulls margins smoothly inward
-   *   so the viewport stays centered over playable green land & outer valleys without exposing void.
+   * Synchronizes zoom limits for the active scene mode:
+   * - World Land: caps maxZoom so reference assets (~14m) measure ~50px and minZoom so they measure ~25px
+   * - Inside Kingdom: keeps 0.24x..3.2x zoom range
+   */
+  public syncZoomBounds() {
+    if (this.insideKingdomMode) {
+      this.minZoom = 0.24;
+      this.maxZoom = 3.2;
+    } else {
+      const viewH = Math.max(320, this.domElement?.clientHeight || 800);
+      const worldSpan = this.BASE_ORTHO_HALF_HEIGHT * 2;
+      this.maxZoom =
+        (CameraController.WORLD_ASSET_MAX_PX * worldSpan) /
+        (viewH * CameraController.WORLD_ASSET_REF_METERS);
+      this.minZoom =
+        (CameraController.WORLD_ASSET_MIN_PX * worldSpan) /
+        (viewH * CameraController.WORLD_ASSET_REF_METERS);
+    }
+    this.zoom = THREE.MathUtils.clamp(this.zoom, this.minZoom, this.maxZoom);
+    this.desiredZoom = THREE.MathUtils.clamp(this.desiredZoom, this.minZoom, this.maxZoom);
+  }
+
+  /**
+   * Keeps the camera target framed inside the 3200x3200 green continent without exposing void edges.
    */
   private clampDesiredTargetToMap() {
-    const tOut = THREE.MathUtils.clamp((0.36 - this.desiredZoom) / Math.max(0.01, 0.36 - this.minZoom), 0, 1);
-    const dynamicMargin = THREE.MathUtils.lerp(20, 1380, tOut * tOut);
+    const w = Math.max(1, this.domElement?.clientWidth || 16);
+    const h = Math.max(1, this.domElement?.clientHeight || 9);
+    const aspect = Math.max(0.5, w / h);
+    const halfH = this.BASE_ORTHO_HALF_HEIGHT / Math.max(0.01, this.desiredZoom);
+    const halfW = halfH * aspect;
+    const dynamicMargin = THREE.MathUtils.clamp(Math.round(Math.max(halfW, halfH) * 0.55), 20, 1380);
     const clamped = WorldCoordinates.clampToMap(this.desiredTarget.x, this.desiredTarget.z, dynamicMargin);
     this.desiredTarget.x = clamped.x;
     this.desiredTarget.z = clamped.z;
@@ -154,28 +215,25 @@ export class CameraController {
     }
   }
 
+  private insideKingdomMode = false;
+
   /**
-   * Reset view back to screen-centered My Castle focus at Default Zoom Out 85
+   * Reset view back to true 2.5D orthographic isometric My Castle (or reversed Inside Kingdom angle if active)
    */
-  public resetToHome() {
+  public resetToHome(snapImmediately = false) {
+    if (this.insideKingdomMode) {
+      this.focusInsideKingdom(snapImmediately);
+      return;
+    }
+    this.syncZoomBounds();
     this.desiredTarget.set(
       this.homeCoords.x,
       this.getGroundHeight(this.homeCoords.x, this.homeCoords.z),
       this.homeCoords.z
     );
-    this.desiredZoom = 0.5016;
-    this.desiredYaw = 0.0;
-    this.desiredPitch = 0.72;
-  }
-
-  /**
-   * Focus inside the 3D Walled Imperial Citadel Kingdom courtyard (frames full wall border + surrounding forest)
-   */
-  public focusInsideKingdom(snapImmediately = false) {
-    this.desiredTarget.set(1600, 10.0, 1602);
-    this.desiredZoom = 0.5016;
-    this.desiredYaw = 0.0;
-    this.desiredPitch = 0.78;
+    this.desiredZoom = THREE.MathUtils.clamp(0.5016, this.minZoom, this.maxZoom);
+    this.desiredYaw = CameraController.ISO_YAW;
+    this.desiredPitch = CameraController.ISO_PITCH;
     if (snapImmediately) {
       this.target.copy(this.desiredTarget);
       this.zoom = this.desiredZoom;
@@ -186,13 +244,45 @@ export class CameraController {
   }
 
   /**
-   * Zoom Out 100 (Full 100% strategic realm overview across the 3200x3200 continent)
+   * Focus inside the 3D Walled Imperial Citadel Kingdom + 20 Southern Outer-Gate Building Plots
+   * Uses reversed 2.5D isometric direction (-ISO_YAW, looking from South-West toward North-East)
+   */
+  public focusInsideKingdom(snapImmediately = false) {
+    this.insideKingdomMode = true;
+    this.syncZoomBounds();
+    this.desiredTarget.set(1600, 10.0, 1636);
+    this.desiredZoom = 0.36;
+    this.desiredYaw = -CameraController.ISO_YAW;
+    this.desiredPitch = CameraController.ISO_PITCH;
+    if (snapImmediately) {
+      this.target.copy(this.desiredTarget);
+      this.zoom = this.desiredZoom;
+      this.yaw = this.desiredYaw;
+      this.pitch = this.desiredPitch;
+      this.updateCameraTransform();
+    }
+  }
+
+  public resetOrientationToNorth() {
+    this.desiredYaw = this.insideKingdomMode ? -CameraController.ISO_YAW : CameraController.ISO_YAW;
+    this.desiredPitch = CameraController.ISO_PITCH;
+  }
+
+  public setInsideKingdomMode(active: boolean) {
+    this.insideKingdomMode = active;
+    this.syncZoomBounds();
+  }
+
+  /**
+   * Zoom Out 100 (Full strategic zoom-out to 25px world asset view)
    */
   public zoomOutTo100() {
+    this.insideKingdomMode = false;
+    this.syncZoomBounds();
     this.desiredTarget.set(1600, this.getGroundHeight(1600, 1600), 1600);
     this.desiredZoom = this.minZoom;
-    this.desiredYaw = 0.0;
-    this.desiredPitch = 0.98;
+    this.desiredYaw = CameraController.ISO_YAW;
+    this.desiredPitch = CameraController.ISO_PITCH;
   }
 
   /**
@@ -212,17 +302,23 @@ export class CameraController {
   public focusOn(x: number, z: number, targetZoom?: number) {
     if (targetZoom !== undefined) {
       this.desiredZoom = THREE.MathUtils.clamp(targetZoom, this.minZoom, this.maxZoom);
-    } else if (this.desiredZoom < 1.15) {
-      this.desiredZoom = 1.25;
+    } else {
+      const preferredZoom = Math.min(1.25, this.maxZoom);
+      if (this.desiredZoom < preferredZoom) {
+        this.desiredZoom = preferredZoom;
+      }
     }
     this.panTo(x, z);
   }
 
   /**
-   * Adjust zoom step proportionally so zooming across 100% range is smooth
+   * Adjust zoom step proportionally so zooming across active range is smooth
    */
   public adjustZoom(delta: number) {
-    const scaledDelta = delta * Math.max(0.35, this.desiredZoom);
+    const span = Math.max(0.02, this.maxZoom - this.minZoom);
+    const scaledDelta = this.insideKingdomMode
+      ? delta * Math.max(0.35, this.desiredZoom)
+      : delta * span * 1.35;
     this.desiredZoom = THREE.MathUtils.clamp(this.desiredZoom + scaledDelta, this.minZoom, this.maxZoom);
     this.clampDesiredTargetToMap();
   }
@@ -386,15 +482,17 @@ export class CameraController {
           this.adjustZoom(zoomStep);
         }
 
-        // Midpoint two-finger pan
+        // Midpoint two-finger pan (1:1 screen-locked for orthographic projection)
         const mdx = metrics.midX - this.lastPinchMidpoint.x;
         const mdy = metrics.midY - this.lastPinchMidpoint.y;
         if (Math.abs(mdx) > 0.2 || Math.abs(mdy) > 0.2) {
-          const panScale = (this.BASE_DISTANCE / this.zoom) * 0.0018;
+          const viewH = Math.max(120, this.domElement.clientHeight);
+          const worldPerPx = (this.BASE_ORTHO_HALF_HEIGHT * 2) / (this.zoom * viewH);
           const cosYaw = Math.cos(this.yaw);
           const sinYaw = Math.sin(this.yaw);
-          this.desiredTarget.x -= (mdx * cosYaw + mdy * sinYaw) * panScale;
-          this.desiredTarget.z -= (-mdx * sinYaw + mdy * cosYaw) * panScale;
+          const forwardFactor = worldPerPx / Math.max(0.35, Math.sin(this.pitch));
+          this.desiredTarget.x -= mdx * worldPerPx * cosYaw + mdy * forwardFactor * sinYaw;
+          this.desiredTarget.z -= -mdx * worldPerPx * sinYaw + mdy * forwardFactor * cosYaw;
           this.clampDesiredTargetToMap();
         }
 
@@ -420,7 +518,7 @@ export class CameraController {
         const stepX = e.clientX - this.lastPointer.x;
         const stepY = e.clientY - this.lastPointer.y;
         this.desiredYaw -= stepX * 0.0055;
-        this.desiredPitch = THREE.MathUtils.clamp(this.desiredPitch + stepY * 0.004, 0.45, 1.18);
+        this.desiredPitch = THREE.MathUtils.clamp(this.desiredPitch + stepY * 0.004, 0.45, 1.05);
         this.lastPointer.x = e.clientX;
         this.lastPointer.y = e.clientY;
       } else {
@@ -439,14 +537,16 @@ export class CameraController {
             this.lastWorldPoint.copy(updatedHit);
           }
         } else {
-          // Fallback pixel-to-world pan if ray misses horizon plane
+          // Fallback pixel-to-world pan matched to orthographic frustum
           const stepX = e.clientX - this.lastPointer.x;
           const stepY = e.clientY - this.lastPointer.y;
-          const panScale = (this.BASE_DISTANCE / this.zoom) * 0.0018;
+          const viewH = Math.max(120, this.domElement.clientHeight);
+          const worldPerPx = (this.BASE_ORTHO_HALF_HEIGHT * 2) / (this.zoom * viewH);
           const cosYaw = Math.cos(this.yaw);
           const sinYaw = Math.sin(this.yaw);
-          this.desiredTarget.x -= (stepX * cosYaw + stepY * sinYaw) * panScale;
-          this.desiredTarget.z -= (-stepX * sinYaw + stepY * cosYaw) * panScale;
+          const forwardFactor = worldPerPx / Math.max(0.35, Math.sin(this.pitch));
+          this.desiredTarget.x -= stepX * worldPerPx * cosYaw + stepY * forwardFactor * sinYaw;
+          this.desiredTarget.z -= -stepX * worldPerPx * sinYaw + stepY * forwardFactor * cosYaw;
           this.clampDesiredTargetToMap();
         }
         this.lastPointer.x = e.clientX;
@@ -554,9 +654,20 @@ export class CameraController {
     const w = this.domElement.clientWidth;
     const h = this.domElement.clientHeight;
     if (w <= 0 || h <= 0) return;
-    this.camera.aspect = w / h;
-    this.camera.updateProjectionMatrix();
+    this.syncZoomBounds();
+    this.syncOrthographicFrustum(w, h);
   };
+
+  private syncOrthographicFrustum(w: number, h: number) {
+    const aspect = Math.max(0.25, w / Math.max(1, h));
+    const halfH = this.BASE_ORTHO_HALF_HEIGHT / Math.max(0.01, this.zoom);
+    const halfW = halfH * aspect;
+    this.camera.left = -halfW;
+    this.camera.right = halfW;
+    this.camera.top = halfH;
+    this.camera.bottom = -halfH;
+    this.camera.updateProjectionMatrix();
+  }
 
   /**
    * Raycast to ground plane for accurate screen-aligned drag panning
@@ -608,8 +719,16 @@ export class CameraController {
       );
       this.raycaster.setFromCamera(this._ndc, this.camera);
       const intersects = this.raycaster.intersectObjects(this.pickableObjects, true);
-      if (intersects.length > 0) {
-        hitObj = intersects[0].object;
+      const visibleHit = intersects.find((hit) => {
+        let node: THREE.Object3D | null = hit.object;
+        while (node) {
+          if (!node.visible) return false;
+          node = node.parent;
+        }
+        return true;
+      });
+      if (visibleHit) {
+        hitObj = visibleHit.object;
         break;
       }
     }
@@ -682,28 +801,45 @@ export class CameraController {
     const rx = Math.round(this.target.x);
     const ry = Math.round(this.target.y * 10) / 10;
     const rz = Math.round(this.target.z);
-    const rZoom = Math.round(this.zoom * 100) / 100;
+    const rZoom = Math.round(this.zoom * 1000) / 1000;
+    const rYaw = Math.round(this.yaw * 100) / 100;
+    const rMinZoom = Math.round(this.minZoom * 10000) / 10000;
+    const rMaxZoom = Math.round(this.maxZoom * 10000) / 10000;
 
     if (
       rx !== this.lastReportedX ||
       ry !== this.lastReportedY ||
       rz !== this.lastReportedZ ||
-      rZoom !== this.lastReportedZoom
+      rZoom !== this.lastReportedZoom ||
+      rYaw !== this.lastReportedYaw ||
+      rMinZoom !== this.lastReportedMinZoom ||
+      rMaxZoom !== this.lastReportedMaxZoom
     ) {
       this.lastReportedX = rx;
       this.lastReportedY = ry;
       this.lastReportedZ = rz;
       this.lastReportedZoom = rZoom;
-      this.onUpdate?.({ x: rx, y: ry, z: rz, zoom: rZoom });
+      this.lastReportedYaw = rYaw;
+      this.lastReportedMinZoom = rMinZoom;
+      this.lastReportedMaxZoom = rMaxZoom;
+      this.onUpdate?.({
+        x: rx,
+        y: ry,
+        z: rz,
+        zoom: rZoom,
+        yaw: rYaw,
+        minZoom: rMinZoom,
+        maxZoom: rMaxZoom,
+      });
     }
   }
 
   /**
-   * Places camera along screen-focused viewing vector relative to current target
-   * With yaw = 0, camera sits South (+Z) looking straight North (-Z) into the screen center.
+   * Places orthographic camera along true 2.5D isometric viewing vector relative to current target
+   * and keeps frustum bounds scaled smoothly to active zoom & viewport aspect ratio.
    */
   private updateCameraTransform() {
-    const dist = this.BASE_DISTANCE / this.zoom;
+    const dist = this.ORTHO_CAM_OFFSET;
     const horizDist = dist * Math.cos(this.pitch);
     const vertDist = dist * Math.sin(this.pitch);
 
@@ -712,12 +848,27 @@ export class CameraController {
     const camY = this.target.y + vertDist;
 
     this.camera.position.set(camX, camY, camZ);
-    // Elevate lookAt slightly (+3.2m) so tall buildings and towers sit centered in screen focus
-    this._lookAtTarget.set(this.target.x, this.target.y + 3.2, this.target.z);
+    // Elevate lookAt slightly (+2.6m) so tall isometric structures sit centered in screen focus
+    this._lookAtTarget.set(this.target.x, this.target.y + 2.6, this.target.z);
     this.camera.lookAt(this._lookAtTarget);
+    this.camera.updateMatrixWorld();
+
+    if (this.domElement) {
+      const w = this.domElement.clientWidth || 16;
+      const h = this.domElement.clientHeight || 9;
+      this.syncOrthographicFrustum(w, h);
+    }
+  }
+
+  public getEffectiveViewDistance(): number {
+    return this.BASE_DISTANCE / Math.max(0.01, this.zoom);
   }
 
   public getYaw(): number {
     return this.yaw;
+  }
+
+  public getPitch(): number {
+    return this.pitch;
   }
 }

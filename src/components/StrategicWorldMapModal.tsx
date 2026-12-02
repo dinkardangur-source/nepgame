@@ -17,9 +17,7 @@ interface StrategicWorldMapModalProps {
   onClose: () => void;
   castles: CastleSpawnData[];
   conqueredPlots?: Record<string, 'neutral' | 'enemy' | 'alliance'>;
-  cameraInfo: { x: number; y: number; z: number; zoom: number };
-  isStrategicFilterActive: boolean;
-  onToggleStrategicFilter: (enabled: boolean) => void;
+  cameraInfo: { x: number; y: number; z: number; zoom: number; yaw?: number };
   onRelocateCastles: () => void;
   onPanToLocation: (x: number, z: number, label?: string) => void;
   onEnterMyCastle: () => void;
@@ -56,8 +54,6 @@ export const StrategicWorldMapModal: React.FC<StrategicWorldMapModalProps> = ({
   castles,
   conqueredPlots,
   cameraInfo,
-  isStrategicFilterActive,
-  onToggleStrategicFilter,
   onRelocateCastles,
   onPanToLocation,
   onEnterMyCastle,
@@ -796,28 +792,6 @@ export const StrategicWorldMapModal: React.FC<StrategicWorldMapModalProps> = ({
                 flexWrap: 'wrap',
               }}
             >
-              <button
-                type="button"
-                onClick={() => onToggleStrategicFilter(!isStrategicFilterActive)}
-                style={{
-                  minHeight: '34px',
-                  padding: '5px 10px',
-                  borderRadius: '7px',
-                  background: isStrategicFilterActive
-                    ? 'linear-gradient(180deg, #059669, #065f46)'
-                    : 'rgba(15, 23, 42, 0.9)',
-                  borderTop: isStrategicFilterActive ? '1px solid #34d399' : '1px solid #38bdf8',
-                  borderLeft: isStrategicFilterActive ? '1px solid #34d399' : '1px solid #38bdf8',
-                  borderRight: isStrategicFilterActive ? '1px solid #34d399' : '1px solid #38bdf8',
-                  borderBottom: isStrategicFilterActive ? '3px solid #064e3b' : '3px solid #0c4a6e',
-                  color: '#fff',
-                  font: "700 11px 'Barlow Condensed', sans-serif",
-                  cursor: 'pointer',
-                }}
-              >
-                🎯 3D Filter: {isStrategicFilterActive ? 'ON' : 'OFF'}
-              </button>
-
               <button
                 type="button"
                 onClick={onRelocateCastles}

@@ -75,7 +75,15 @@ import {
 
 export interface WorldMapOptions {
   container: HTMLElement;
-  onCameraUpdate?: (info: { x: number; y: number; z: number; zoom: number }) => void;
+  onCameraUpdate?: (info: {
+    x: number;
+    y: number;
+    z: number;
+    zoom: number;
+    yaw: number;
+    minZoom?: number;
+    maxZoom?: number;
+  }) => void;
   onSelectEntity?: (entity: WorldEntity | null, screenPos: { x: number; y: number } | null) => void;
   onAddCombatFloater?: (text: string, color: string, x: number, y: number) => void;
   onArmyStatusUpdate?: (desc: string, progress: number, timerText: string, armyPos?: [number, number, number]) => void;
@@ -86,9 +94,11 @@ export interface WorldMapOptions {
   onBulletNotify?: (msg: { text: string; category: 'attack' | 'conquest' | 'monster' | 'rally' }) => void;
   onEnterKingdom?: () => void;
   onInsideKingdomStateChange?: (state: InsideKingdomState) => void;
+  onInnerKingdomPlotActivate?: (plotId: string, category: MergeBuildingCategory | 'keep') => void;
   onCastlesUpdated?: (castles: CastleSpawnData[]) => void;
   onSceneReady?: () => void;
   initialSceneMode?: 'world' | 'kingdom';
+  initialPowerSaveMode?: boolean;
 }
 
 let cachedSoftwareWebGL: boolean | null = null;
@@ -245,9 +255,8 @@ export class WorldMap {
   private alliedWarriorSprites: THREE.Sprite[] = [];
   private alliedWarriorAspect = 0.44;
 
-  // Randomized Castles (My Castle + 10 Alliance Member Castles + 6 Enemy Castles) & Strategic Filter Mode
+  // Randomized Castles (My Castle + 10 Alliance Member Castles + 6 Enemy Castles)
   public castlesList: CastleSpawnData[] = [];
-  public isStrategicFilterActive = false;
   private castlePickables: THREE.Object3D[] = [];
   private starterResourcePickables: THREE.Object3D[] = [];
   private starterResourceGroups: THREE.Group[] = [];
@@ -282,21 +291,6 @@ export class WorldMap {
   private readonly _shadowSnapVec = new THREE.Vector3();
   private readonly _shadowSnapInv = new THREE.Matrix4();
   private readonly _shadowDummyCam = new THREE.Object3D();
-
-  // Debug Collision Box Wireframe Visualizer (building / monster / resource layers)
-  public isDebugCollisionBoxesVisible = false;
-  private debugCollisionLayerVisibility: Record<'building' | 'monster' | 'resource', boolean> = {
-    building: true,
-    monster: true,
-    resource: true,
-  };
-  private debugCollisionBoxes: Array<{
-    entityId: string;
-    layer: 'building' | 'monster' | 'resource';
-    box: THREE.LineSegments;
-  }> = [];
-  private debugCollisionMats: Record<'building' | 'monster' | 'resource', THREE.LineBasicMaterial> | null = null;
-  private debugCollisionGeos = new Map<string, THREE.EdgesGeometry>();
 
   // External App-driven march visual override (when Nepalese Balance Simulation drives marches)
   private externalMarchVisual: {
@@ -559,6 +553,7 @@ export class WorldMap {
   private onBulletNotify?: (msg: { text: string; category: 'attack' | 'conquest' | 'monster' | 'rally' }) => void;
   private onEnterKingdom?: () => void;
   private onInsideKingdomStateChange?: (state: InsideKingdomState) => void;
+  private onInnerKingdomPlotActivate?: (plotId: string, category: MergeBuildingCategory | 'keep') => void;
   private onCastlesUpdated?: (castles: CastleSpawnData[]) => void;
   private onSceneReady?: () => void;
   private hasNotifiedReady = false;
@@ -583,15 +578,109 @@ export class WorldMap {
   private animGoldGlints: Array<{ obj: THREE.Object3D; phase: number }> = [];
   private animCastleDragonBanners: Array<{ obj: THREE.Object3D; phase: number }> = [];
   private animCastleBrazierFlames: Array<{ obj: THREE.Object3D; phase: number }> = [];
+  private animCastleBodies: Array<{
+    obj: THREE.Object3D;
+    phase: number;
+    breathAmp: number;
+    swayAmp: number;
+    speed: number;
+  }> = [];
   private animBuildingBanners: Array<{ obj: THREE.Object3D; idx: number }> = [];
   private animBuildingDragonBanners: Array<{ obj: THREE.Object3D; phase: number }> = [];
   private animBuildingPrayerFlags: Array<{ obj: THREE.Object3D; idx: number }> = [];
   private animBuildingWardRings: THREE.Object3D[] = [];
   private animBuildingBlessingRings: THREE.Object3D[] = [];
   private animBuildingWardOrbs: Array<{ obj: THREE.Object3D; radius: number; speed: number; phase: number }> = [];
+  private animBuildingBodies: Array<{
+    obj: THREE.Object3D;
+    baseScale: number;
+    phase: number;
+    breathAmp: number;
+    swayAmp: number;
+    speed: number;
+  }> = [];
+  private animCrownJewels: Array<{ obj: THREE.Object3D; baseY: number }> = [];
+  private animResourceBuildings: Array<{
+    obj: THREE.Object3D;
+    phase: number;
+    breathAmp: number;
+    swayAmp: number;
+    speed: number;
+  }> = [];
 
-  // Adaptive 60fps Quality Governor
+  // Living World My Castle & Shrines (Gate Patrols, Train Squad, Portcullis, Dust, Smithy Smoke, Fireflies)
+  private myCastleAnchor: { x: number; y: number; z: number; scale: number } | null = null;
+  private myCastlePortcullisGroup: THREE.Group | null = null;
+  private myCastlePortcullisLift = 0;
+  private myCastleLivingGroup = new THREE.Group();
+  private worldGatePatrolGuards: Array<{
+    group: THREE.Group;
+    leftLeg: THREE.Object3D;
+    rightLeg: THREE.Object3D;
+    leftArm: THREE.Object3D;
+    rightArm: THREE.Object3D;
+    banner: THREE.Object3D | null;
+    waypoints: Array<[number, number]>;
+    speed: number;
+    progress: number;
+    phase: number;
+  }> = [];
+  private worldTrainSquad: {
+    active: boolean;
+    progress: number;
+    waypoints: Array<[number, number]>;
+    soldiers: Array<{
+      group: THREE.Group;
+      leftLeg: THREE.Object3D;
+      rightLeg: THREE.Object3D;
+      leftArm: THREE.Object3D;
+      rightArm: THREE.Object3D;
+      banner: THREE.Object3D | null;
+      offsetX: number;
+      offsetZ: number;
+      phase: number;
+    }>;
+  } | null = null;
+  private pendingWorldGateTrainDispatch = false;
+  private myCastleDustPool: Array<{
+    mesh: THREE.Mesh;
+    mat: THREE.MeshStandardMaterial;
+    active: boolean;
+    life: number;
+    maxLife: number;
+    vx: number;
+    vy: number;
+    vz: number;
+    baseScale: number;
+  }> = [];
+  private myCastleDustTimer = 0;
+  private myCastleDustSeed = 0;
+  private externalMarchTargetPos = new THREE.Vector3();
+  private externalMarchTargetYaw = 0;
+  private hasExternalMarchTarget = false;
+  private myCastleSmithySmokePool: Array<{
+    mesh: THREE.Mesh;
+    mat: THREE.MeshStandardMaterial;
+    active: boolean;
+    life: number;
+    maxLife: number;
+    vx: number;
+    vy: number;
+    vz: number;
+    baseScale: number;
+  }> = [];
+  private myCastleSmithySmokeTimer = 0;
+  private myCastleSmokeSeed = 0;
+  private worldFireflyPoints: THREE.Points | null = null;
+  private worldFireflyMat: THREE.PointsMaterial | null = null;
+  private worldFireflyBasePos: Float32Array = new Float32Array(0);
+  private worldFireflyPhase: Float32Array = new Float32Array(0);
+  private worldFireflyPosAttr: THREE.BufferAttribute | null = null;
+
+  // Adaptive 60fps Quality Governor + Mobile Power Save Mode
   private qualityTier: 'high' | 'balanced' | 'performance' = 'high';
+  private powerSaveMode = false;
+  private lastPowerSaveRenderMs = 0;
   private perfEmaMs = 16.7;
   private lastPerfTickMs = 0;
   private perfCooldownFrames = 0;
@@ -619,6 +708,7 @@ export class WorldMap {
   } | null = null;
   private pendingMarchVisual: Parameters<WorldMap['setMarchVisual']>[0] | undefined = undefined;
   private pendingAlliedColumns: Parameters<WorldMap['setAlliedRallyColumns']>[0] | null = null;
+  private pendingConstructionPlots: { activePlotId: string | null; queuedPlotIds: string[] } | null = null;
 
   constructor(options: WorldMapOptions) {
     this.container = options.container;
@@ -632,6 +722,7 @@ export class WorldMap {
     this.onBulletNotify = options.onBulletNotify;
     this.onEnterKingdom = options.onEnterKingdom;
     this.onInsideKingdomStateChange = options.onInsideKingdomStateChange;
+    this.onInnerKingdomPlotActivate = options.onInnerKingdomPlotActivate;
     this.onCastlesUpdated = options.onCastlesUpdated;
     this.onSceneReady = options.onSceneReady;
 
@@ -647,7 +738,12 @@ export class WorldMap {
     this.initTacticalLine();
     this.initSelectionIndicator();
     this.initCameraController(options.onCameraUpdate);
-    this.applyQualityTier(this.isSoftwareGl ? 'performance' : isMobileEnv ? 'balanced' : 'high');
+    this.powerSaveMode = Boolean(options.initialPowerSaveMode);
+    if (this.powerSaveMode) {
+      this.setPowerSaveMode(true);
+    } else {
+      this.applyQualityTier(this.isSoftwareGl ? 'performance' : isMobileEnv ? 'balanced' : 'high');
+    }
 
     if (options.initialSceneMode === 'kingdom') {
       // Fast Kingdom-first startup: render only the walled citadel until player enters World Map
@@ -657,6 +753,37 @@ export class WorldMap {
     }
 
     this.startLoop();
+  }
+
+  public setPowerSaveMode(enabled: boolean) {
+    this.powerSaveMode = enabled;
+    this.lastPowerSaveRenderMs = 0;
+    const isMobileEnv = typeof window !== 'undefined' && window.innerWidth < 768;
+
+    if (enabled) {
+      this.applyQualityTier('performance');
+      if (this.sunLight) {
+        this.sunLight.castShadow = false;
+      }
+      if (this.renderer) {
+        this.renderer.shadowMap.enabled = false;
+        this.renderer.shadowMap.autoUpdate = false;
+      }
+    } else {
+      const targetTier = this.isSoftwareGl ? 'performance' : isMobileEnv ? 'balanced' : 'high';
+      if (this.sunLight) {
+        this.sunLight.castShadow = !this.isSoftwareGl;
+      }
+      if (this.renderer) {
+        this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+      }
+      this.applyQualityTier(targetTier);
+      this.forceShadowUpdate = true;
+    }
+  }
+
+  public isPowerSaveMode(): boolean {
+    return this.powerSaveMode;
   }
 
   private applyQualityTier(tier: 'high' | 'balanced' | 'performance') {
@@ -678,11 +805,11 @@ export class WorldMap {
     }
 
     if (this.renderer) {
-      if (tier === 'high' && !this.isSoftwareGl) {
+      if (tier === 'high' && !this.isSoftwareGl && !this.powerSaveMode) {
         this.renderer.shadowMap.autoUpdate = true;
       } else {
         this.renderer.shadowMap.autoUpdate = false;
-        this.forceShadowUpdate = true;
+        this.forceShadowUpdate = !this.powerSaveMode;
       }
     }
 
@@ -727,9 +854,6 @@ export class WorldMap {
         this.initResources();
         break;
       case 7:
-        this.rebuildDebugCollisionBoxes();
-        break;
-      case 8:
         this.initArmyBattalion();
         break;
     }
@@ -778,8 +902,8 @@ export class WorldMap {
       this.castlesGroup.visible = true;
       this.strategicLinesGroup.visible = true;
       this.atmosphereGroup.visible = true;
-      this.monstersGroup.visible = !this.isStrategicFilterActive;
-      this.resourcesGroup.visible = !this.isStrategicFilterActive;
+      this.monstersGroup.visible = true;
+      this.resourcesGroup.visible = true;
       this.armyGroup.visible = this.armyState !== 'IDLE';
       this.alliedRallyGroup.visible = true;
       this.cameraController.setPickables(this.pickableObjects);
@@ -851,7 +975,7 @@ export class WorldMap {
         this.isBuildingWorldNow = false;
         return;
       }
-      if (this.worldBuildStage <= 8) {
+      if (this.worldBuildStage <= 7) {
         this.runWorldBuildStage(this.worldBuildStage);
         this.worldBuildStage++;
         this.worldBuildRafId = requestAnimationFrame(step);
@@ -869,7 +993,7 @@ export class WorldMap {
       this.worldBuildRafId = null;
     }
     this.isBuildingWorldNow = true;
-    while (this.worldBuildStage <= 8) {
+    while (this.worldBuildStage <= 7) {
       this.runWorldBuildStage(this.worldBuildStage);
       this.worldBuildStage++;
     }
@@ -890,12 +1014,20 @@ export class WorldMap {
         const screenY = ((-proj.y + 1) * this.container.clientHeight) / 2;
         this.onAddCombatFloater?.(text, color, screenX, screenY - 24);
       },
+      onInnerPlotActivate: (plotId, category) => {
+        this.onInnerKingdomPlotActivate?.(plotId, category);
+      },
     });
     this.insideKingdom3D.rootGroup.visible = false;
     this.scene.add(this.insideKingdom3D.rootGroup);
     if (this.pendingInsideKingdomSnapshot) {
       this.insideKingdom3D.restoreState(this.pendingInsideKingdomSnapshot);
       this.pendingInsideKingdomSnapshot = null;
+    }
+    if (this.pendingConstructionPlots) {
+      const pc = this.pendingConstructionPlots;
+      this.pendingConstructionPlots = null;
+      this.insideKingdom3D.syncConstructionPlots(pc.activePlotId, pc.queuedPlotIds);
     }
     return this.insideKingdom3D;
   }
@@ -930,7 +1062,7 @@ export class WorldMap {
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color('#b8d8eb');
-    this.scene.fog = new THREE.FogExp2('#c6dfee', 0.00032);
+    this.scene.fog = new THREE.FogExp2('#c6dfee', 0.0001);
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl,
@@ -1248,6 +1380,384 @@ export class WorldMap {
         });
       }
     });
+
+    this.initWorldShrineFireflies();
+  }
+
+  private initWorldShrineFireflies() {
+    if (this.worldFireflyPoints) return;
+    const shrineCenters: Array<[number, number, number]> = [];
+    for (let i = 0; i < RESERVED_PLOTS.length; i++) {
+      const p = RESERVED_PLOTS[i];
+      if (p.type === 'shrine_a' || p.type === 'shrine_b' || p.type === 'shrine_c') {
+        const y = this.getGroundHeight(p.position[0], p.position[2]);
+        shrineCenters.push([p.position[0], y + 3.2, p.position[2]]);
+      }
+    }
+    if (shrineCenters.length === 0) return;
+
+    const totalCount = Math.min(144, shrineCenters.length * 4);
+    const positions = new Float32Array(totalCount * 3);
+    this.worldFireflyBasePos = new Float32Array(totalCount * 3);
+    this.worldFireflyPhase = new Float32Array(totalCount);
+
+    for (let i = 0; i < totalCount; i++) {
+      const anchor = shrineCenters[i % shrineCenters.length];
+      const ang = (i * 2.39996) % (Math.PI * 2);
+      const rad = 5.5 + ((i * 11) % 7) * 1.1;
+      const bx = anchor[0] + Math.cos(ang) * rad;
+      const by = anchor[1] + ((i % 4) - 1) * 1.1;
+      const bz = anchor[2] + Math.sin(ang) * rad;
+      this.worldFireflyBasePos[i * 3] = bx;
+      this.worldFireflyBasePos[i * 3 + 1] = by;
+      this.worldFireflyBasePos[i * 3 + 2] = bz;
+      positions[i * 3] = bx;
+      positions[i * 3 + 1] = by;
+      positions[i * 3 + 2] = bz;
+      this.worldFireflyPhase[i] = i * 0.91;
+    }
+
+    const geo = new THREE.BufferGeometry();
+    this.worldFireflyPosAttr = new THREE.BufferAttribute(positions, 3);
+    geo.setAttribute('position', this.worldFireflyPosAttr);
+
+    const glowCanvas = document.createElement('canvas');
+    glowCanvas.width = 64;
+    glowCanvas.height = 64;
+    const gCtx = glowCanvas.getContext('2d');
+    if (gCtx) {
+      const grad = gCtx.createRadialGradient(32, 32, 2, 32, 32, 30);
+      grad.addColorStop(0, 'rgba(255, 252, 210, 1)');
+      grad.addColorStop(0.35, 'rgba(234, 248, 120, 0.85)');
+      grad.addColorStop(1, 'rgba(190, 242, 100, 0)');
+      gCtx.fillStyle = grad;
+      gCtx.fillRect(0, 0, 64, 64);
+    }
+    const glowTex = new THREE.CanvasTexture(glowCanvas);
+    glowTex.colorSpace = THREE.SRGBColorSpace;
+    this.worldFireflyMat = new THREE.PointsMaterial({
+      map: glowTex,
+      color: 0xfef08a,
+      size: 2.2,
+      transparent: true,
+      opacity: 0.82,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      sizeAttenuation: true,
+    });
+    this.worldFireflyPoints = new THREE.Points(geo, this.worldFireflyMat);
+    this.worldFireflyPoints.renderOrder = 12;
+    this.atmosphereGroup.add(this.worldFireflyPoints);
+  }
+
+  private rebuildMyCastleLivingDetails() {
+    if (!this.myCastleAnchor) return;
+    if (this.myCastleLivingGroup.parent !== this.atmosphereGroup) {
+      this.atmosphereGroup.add(this.myCastleLivingGroup);
+    }
+    while (this.myCastleLivingGroup.children.length > 0) {
+      this.myCastleLivingGroup.remove(this.myCastleLivingGroup.children[0]);
+    }
+    this.worldGatePatrolGuards = [];
+    this.myCastleSmithySmokePool = [];
+    this.myCastleDustPool = [];
+    this.worldTrainSquad = null;
+
+    const { x: cx, y: cy, z: cz, scale: s } = this.myCastleAnchor;
+    const mats = this.ensureRealisticMaterials();
+
+    const tunicMat = new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.72 });
+    const armorMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.55, metalness: 0.45 });
+    const brassMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.3, metalness: 0.85 });
+    const skinMat = new THREE.MeshStandardMaterial({ color: 0xd9a077, roughness: 0.78 });
+    const spearMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.35, metalness: 0.75 });
+
+    const legGeo = new THREE.BoxGeometry(0.24, 0.62, 0.24);
+    const armGeo = new THREE.BoxGeometry(0.18, 0.56, 0.18);
+    const torsoGeo = new THREE.BoxGeometry(0.56, 0.7, 0.36);
+    const headGeo = new THREE.SphereGeometry(0.24, 8, 7);
+    const helmetGeo = new THREE.ConeGeometry(0.32, 0.28, 8);
+    const spearGeo = new THREE.CylinderGeometry(0.035, 0.035, 1.6, 5);
+    const shieldGeo = new THREE.CylinderGeometry(0.3, 0.3, 0.09, 8);
+    const poleGeo = new THREE.CylinderGeometry(0.04, 0.04, 2.8, 5);
+    const bannerGeo = new THREE.PlaneGeometry(0.85, 1.15);
+
+    const buildGuard = (isOfficer: boolean, withBanner = false) => {
+      const g = new THREE.Group();
+      g.scale.setScalar(1.55);
+
+      const leftLeg = new THREE.Mesh(legGeo, armorMat);
+      leftLeg.position.set(-0.15, 0.31, 0);
+      leftLeg.castShadow = true;
+      g.add(leftLeg);
+
+      const rightLeg = new THREE.Mesh(legGeo, armorMat);
+      rightLeg.position.set(0.15, 0.31, 0);
+      rightLeg.castShadow = true;
+      g.add(rightLeg);
+
+      const torso = new THREE.Mesh(torsoGeo, tunicMat);
+      torso.position.y = 0.94;
+      torso.castShadow = true;
+      g.add(torso);
+
+      const leftArm = new THREE.Mesh(armGeo, tunicMat);
+      leftArm.position.set(-0.38, 0.94, 0);
+      const shield = new THREE.Mesh(shieldGeo, isOfficer ? brassMat : armorMat);
+      shield.rotation.z = Math.PI / 2;
+      shield.position.set(-0.08, -0.08, 0.16);
+      leftArm.add(shield);
+      g.add(leftArm);
+
+      const rightArm = new THREE.Mesh(armGeo, tunicMat);
+      rightArm.position.set(0.38, 0.94, 0);
+      const spear = new THREE.Mesh(spearGeo, spearMat);
+      spear.position.set(0.05, 0.28, 0.14);
+      rightArm.add(spear);
+      g.add(rightArm);
+
+      const head = new THREE.Mesh(headGeo, skinMat);
+      head.position.y = 1.48;
+      g.add(head);
+
+      const helmet = new THREE.Mesh(helmetGeo, isOfficer ? brassMat : armorMat);
+      helmet.position.y = 1.68;
+      g.add(helmet);
+
+      let banner: THREE.Object3D | null = null;
+      if (withBanner) {
+        const pole = new THREE.Mesh(poleGeo, brassMat);
+        pole.position.set(-0.32, 1.5, -0.05);
+        g.add(pole);
+
+        const flag = new THREE.Mesh(bannerGeo, mats.dragonBanner);
+        flag.position.set(-0.32, 2.38, -0.5);
+        flag.rotation.y = Math.PI / 2;
+        flag.castShadow = true;
+        g.add(flag);
+        banner = flag;
+      }
+
+      return { group: g, leftLeg, rightLeg, leftArm, rightArm, banner };
+    };
+
+    // 1. Continuous Patrol Guards marching out My Castle's South Gatehouse & Drawbridge
+    const patrolDefs: Array<{
+      waypoints: Array<[number, number]>;
+      speed: number;
+      progress: number;
+      officer: boolean;
+      withBanner: boolean;
+    }> = [
+      {
+        waypoints: [
+          [cx - 0.7 * s, cz + 6.0 * s],
+          [cx - 0.7 * s, cz + 12.6 * s],
+          [cx - 5.2 * s, cz + 16.4 * s],
+          [cx - 5.2 * s, cz + 20.0 * s],
+          [cx + 0.6 * s, cz + 16.4 * s],
+          [cx + 0.6 * s, cz + 6.0 * s],
+        ],
+        speed: 0.054,
+        progress: 0.12,
+        officer: true,
+        withBanner: true,
+      },
+      {
+        waypoints: [
+          [cx + 0.8 * s, cz + 6.0 * s],
+          [cx + 0.8 * s, cz + 12.6 * s],
+          [cx + 5.4 * s, cz + 16.4 * s],
+          [cx + 5.4 * s, cz + 20.0 * s],
+          [cx - 0.6 * s, cz + 16.2 * s],
+          [cx - 0.6 * s, cz + 6.0 * s],
+        ],
+        speed: 0.05,
+        progress: 0.56,
+        officer: false,
+        withBanner: false,
+      },
+      {
+        waypoints: [
+          [cx, cz + 5.8 * s],
+          [cx - 0.7 * s, cz + 14.8 * s],
+          [cx - 0.7 * s, cz + 22.5 * s],
+          [cx + 0.8 * s, cz + 22.5 * s],
+          [cx + 0.8 * s, cz + 13.8 * s],
+          [cx, cz + 5.8 * s],
+        ],
+        speed: 0.046,
+        progress: 0.34,
+        officer: true,
+        withBanner: false,
+      },
+    ];
+
+    for (let i = 0; i < patrolDefs.length; i++) {
+      const def = patrolDefs[i];
+      const guard = buildGuard(def.officer, def.withBanner);
+      guard.group.position.set(def.waypoints[0][0], cy + 1.18 * s, def.waypoints[0][1]);
+      this.myCastleLivingGroup.add(guard.group);
+      this.worldGatePatrolGuards.push({
+        ...guard,
+        waypoints: def.waypoints,
+        speed: def.speed,
+        progress: def.progress,
+        phase: i * 1.55,
+      });
+    }
+
+    // 2. Train-Triggered 5-Unit Reinforcement Column emerging from My Castle South Gate
+    const squadSoldiers: Array<{
+      group: THREE.Group;
+      leftLeg: THREE.Object3D;
+      rightLeg: THREE.Object3D;
+      leftArm: THREE.Object3D;
+      rightArm: THREE.Object3D;
+      banner: THREE.Object3D | null;
+      offsetX: number;
+      offsetZ: number;
+      phase: number;
+    }> = [];
+    const squadOffsets: Array<[number, number]> = [
+      [0, 0],
+      [-1.45, -1.6],
+      [1.45, -1.6],
+      [-1.45, -3.2],
+      [1.45, -3.2],
+    ];
+    for (let i = 0; i < squadOffsets.length; i++) {
+      const g = buildGuard(i === 0, i === 0);
+      g.group.visible = false;
+      this.myCastleLivingGroup.add(g.group);
+      squadSoldiers.push({
+        ...g,
+        offsetX: squadOffsets[i][0],
+        offsetZ: squadOffsets[i][1],
+        phase: i * 1.15,
+      });
+    }
+    this.worldTrainSquad = {
+      active: false,
+      progress: 0,
+      waypoints: [
+        [cx, cz + 5.6 * s],
+        [cx, cz + 12.8 * s],
+        [cx - 0.5 * s, cz + 19.6 * s],
+        [cx - 1.1 * s, cz + 27.5 * s],
+      ],
+      soldiers: squadSoldiers,
+    };
+
+    // 3. Pre-allocated Footstep Dust Puff Pool for My Castle Gatehouse Marches
+    for (let i = 0; i < 20; i++) {
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0xe7dfd1,
+        roughness: 0.96,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(this.sharedDustGeo, mat);
+      mesh.visible = false;
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
+      this.myCastleLivingGroup.add(mesh);
+      this.myCastleDustPool.push({
+        mesh,
+        mat,
+        active: false,
+        life: 0,
+        maxLife: 0.85,
+        vx: 0,
+        vy: 0.9,
+        vz: 0,
+        baseScale: 0.75,
+      });
+    }
+
+    // 4. My Castle Courtyard Smithy Chimney Warm Smoke Pool
+    const smokeGeo = new THREE.DodecahedronGeometry(0.5, 1);
+    for (let i = 0; i < 10; i++) {
+      const mat = new THREE.MeshStandardMaterial({
+        color: i % 2 === 0 ? 0xf5efe6 : 0xe2e8f0,
+        roughness: 0.95,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(smokeGeo, mat);
+      mesh.visible = false;
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
+      this.myCastleLivingGroup.add(mesh);
+      this.myCastleSmithySmokePool.push({
+        mesh,
+        mat,
+        active: false,
+        life: 0,
+        maxLife: 2.5,
+        vx: 0.3,
+        vy: 1.8,
+        vz: -0.2,
+        baseScale: 0.75,
+      });
+    }
+  }
+
+  private spawnWorldCastleDustPuff(x: number, y: number, z: number) {
+    if (this.myCastleDustPool.length === 0) return;
+    for (let i = 0; i < this.myCastleDustPool.length; i++) {
+      const p = this.myCastleDustPool[i];
+      if (!p.active) {
+        this.myCastleDustSeed++;
+        const jx = ((this.myCastleDustSeed * 37) % 100) / 100 - 0.5;
+        const jz = ((this.myCastleDustSeed * 73) % 100) / 100 - 0.5;
+        p.active = true;
+        p.life = 0;
+        p.maxLife = 0.75 + (this.myCastleDustSeed % 4) * 0.1;
+        p.vx = jx * 0.9;
+        p.vy = 0.85 + (this.myCastleDustSeed % 3) * 0.25;
+        p.vz = jz * 0.9;
+        p.baseScale = 0.7 + (this.myCastleDustSeed % 3) * 0.16;
+        p.mesh.position.set(x + jx * 1.1, y + 0.18, z + jz * 1.1);
+        p.mesh.scale.setScalar(p.baseScale);
+        p.mat.opacity = 0.48;
+        p.mesh.visible = true;
+        break;
+      }
+    }
+  }
+
+  private sampleCastleWaypoint(
+    waypoints: Array<[number, number]>,
+    progress: number,
+    outObj: THREE.Object3D
+  ) {
+    const segCount = waypoints.length - 1;
+    if (segCount <= 0 || !this.myCastleAnchor) return;
+    const clamped = Math.max(0, Math.min(0.9999, progress));
+    const scaled = clamped * segCount;
+    const idx = Math.min(segCount - 1, Math.floor(scaled));
+    const localT = scaled - idx;
+    const p0 = waypoints[idx];
+    const p1 = waypoints[idx + 1];
+    const nx = p0[0] + (p1[0] - p0[0]) * localT;
+    const nz = p0[1] + (p1[1] - p0[1]) * localT;
+
+    const { y: cy, z: cz, scale: s } = this.myCastleAnchor;
+    const relZ = nz - cz;
+    const groundY = this.getGroundHeight(nx, nz);
+    const bridgeY = cy + 1.18 * s;
+    const bridgeBlend = THREE.MathUtils.clamp(1 - (relZ - 11.2 * s) / (2.5 * s), 0, 1);
+    const ny = THREE.MathUtils.lerp(groundY, Math.max(groundY, bridgeY), bridgeBlend);
+
+    outObj.position.set(nx, ny, nz);
+    const dx = p1[0] - p0[0];
+    const dz = p1[1] - p0[1];
+    if (dx * dx + dz * dz > 0.0001) {
+      outObj.rotation.y = Math.atan2(dx, dz);
+    }
   }
 
   // ============================================================
@@ -1436,6 +1946,7 @@ export class WorldMap {
       const cY = this.terrainGenerator.getHeightAt(congressPlot.position[0], congressPlot.position[2]);
       congressPlot.position[1] = cY;
       citadelGroup.position.set(congressPlot.position[0], cY, congressPlot.position[2]);
+      citadelGroup.scale.setScalar(0.46);
 
       const congressShadow = createTerrainConformedContactShadow({
         width: 52,
@@ -1452,11 +1963,23 @@ export class WorldMap {
       citadelGroup.add(congressShadow.mesh);
       this.worldBuildingShadowEntries.push(congressShadow.entry);
 
+      const congressBodyGroup = new THREE.Group();
+      congressBodyGroup.rotation.set(0, 0, 0);
+      congressBodyGroup.userData = {
+        isBuildingBody: true,
+        baseScale: 1,
+        phase: 0.35,
+        breathAmp: 0,
+        swayAmp: 0,
+        speed: 0.95,
+      };
+      citadelGroup.add(congressBodyGroup);
+
       // Grand Octagonal White-Marble & Gold Congress Podium
-      addMesh(citadelGroup, new THREE.CylinderGeometry(18.5, 20.5, 3.2, 8), stoneMat, 0, 1.6, 0);
-      addMesh(citadelGroup, new THREE.CylinderGeometry(19.2, 19.2, 0.55, 8), goldMat, 0, 3.3, 0);
-      addMesh(citadelGroup, new THREE.CylinderGeometry(14.5, 16.0, 3.8, 8), darkSlateMat, 0, 5.2, 0);
-      addMesh(citadelGroup, new THREE.CylinderGeometry(15.2, 15.2, 0.5, 8), goldMat, 0, 7.2, 0);
+      addMesh(congressBodyGroup, new THREE.CylinderGeometry(18.5, 20.5, 3.2, 8), stoneMat, 0, 1.6, 0);
+      addMesh(congressBodyGroup, new THREE.CylinderGeometry(19.2, 19.2, 0.55, 8), goldMat, 0, 3.3, 0);
+      addMesh(congressBodyGroup, new THREE.CylinderGeometry(14.5, 16.0, 3.8, 8), darkSlateMat, 0, 5.2, 0);
+      addMesh(congressBodyGroup, new THREE.CylinderGeometry(15.2, 15.2, 0.5, 8), goldMat, 0, 7.2, 0);
 
       // 4 Cardinal Golden Stairways
       const stairGeo = new THREE.BoxGeometry(6.5, 2.6, 4.2);
@@ -1466,7 +1989,7 @@ export class WorldMap {
         [19.2, 0, Math.PI / 2],
         [-19.2, 0, -Math.PI / 2],
       ]) {
-        const stair = addMesh(citadelGroup, stairGeo, goldMat, sx, 1.3, sz);
+        const stair = addMesh(congressBodyGroup, stairGeo, goldMat, sx, 1.3, sz);
         stair.rotation.y = rotY;
       }
 
@@ -1481,29 +2004,29 @@ export class WorldMap {
         [-12.5, 12.5],
         [12.5, 12.5],
       ]) {
-        addMesh(citadelGroup, cTurretBaseGeo, stoneMat, tx, 4.75, tz);
-        addMesh(citadelGroup, cTurretCollarGeo, goldMat, tx, 9.6, tz);
-        addMesh(citadelGroup, cTurretSpireGeo, arcaneCrystalMat, tx, 13.3, tz);
-        addMesh(citadelGroup, cTurretOrbGeo, goldMat, tx, 17.2, tz);
+        addMesh(congressBodyGroup, cTurretBaseGeo, stoneMat, tx, 4.75, tz);
+        addMesh(congressBodyGroup, cTurretCollarGeo, goldMat, tx, 9.6, tz);
+        addMesh(congressBodyGroup, cTurretSpireGeo, arcaneCrystalMat, tx, 13.3, tz);
+        addMesh(congressBodyGroup, cTurretOrbGeo, goldMat, tx, 17.2, tz);
       }
 
       // Central Colossal Arcane Blue Crystal Spire & Golden Collar
-      addMesh(citadelGroup, new THREE.CylinderGeometry(8.2, 9.5, 5.5, 8), goldMat, 0, 9.8, 0);
+      addMesh(congressBodyGroup, new THREE.CylinderGeometry(8.2, 9.5, 5.5, 8), goldMat, 0, 9.8, 0);
       const mainCrystal = addMesh(
-        citadelGroup,
+        congressBodyGroup,
         new THREE.ConeGeometry(6.2, 21.0, 6),
         arcaneCrystalMat,
         0,
         22.5,
         0
       );
-      mainCrystal.userData = { isCrownJewel: true };
+      mainCrystal.userData = { isCrownJewel: true, baseY: 22.5 };
 
       const cShardGeo = new THREE.ConeGeometry(2.4, 11.5, 5);
       for (let i = 0; i < 6; i++) {
         const ang = (i * Math.PI) / 3;
         const shard = addMesh(
-          citadelGroup,
+          congressBodyGroup,
           cShardGeo,
           deepCrystalMat,
           Math.cos(ang) * 5.8,
@@ -1515,7 +2038,7 @@ export class WorldMap {
       }
 
       const haloRing = addMesh(
-        citadelGroup,
+        congressBodyGroup,
         new THREE.TorusGeometry(8.5, 0.35, 10, 32),
         goldMat,
         0,
@@ -1582,7 +2105,7 @@ export class WorldMap {
         subtype: 'congress',
         level: 25,
         position: congressPlot.position,
-        radius: 20.0,
+        radius: 10.5,
         health: 15000,
         maxHealth: 15000,
         tier: 3,
@@ -1788,7 +2311,7 @@ export class WorldMap {
 
     const tierPresets: Record<'shrine_c' | 'shrine_b' | 'shrine_a', ShrineTierVisualPreset> = {
       shrine_c: {
-        scale: 1.0,
+        scale: 0.78,
         crystalColor: 0xa855f7,
         crystalEmissive: 0x7e22ce,
         coreColor: 0xf0abfc,
@@ -1804,11 +2327,11 @@ export class WorldMap {
         health: 3200,
         tier: 1,
         buffLabel: '+5% Resource Yield',
-        ringRadiusInner: 7.55,
-        ringRadiusOuter: 8.3,
+        ringRadiusInner: 5.9,
+        ringRadiusOuter: 6.5,
       },
       shrine_b: {
-        scale: 1.18,
+        scale: 0.88,
         crystalColor: 0xef4444,
         crystalEmissive: 0xb91c1c,
         coreColor: 0xfca5a5,
@@ -1824,11 +2347,11 @@ export class WorldMap {
         health: 4600,
         tier: 2,
         buffLabel: '+8% March Speed',
-        ringRadiusInner: 8.85,
-        ringRadiusOuter: 9.7,
+        ringRadiusInner: 6.65,
+        ringRadiusOuter: 7.3,
       },
       shrine_a: {
-        scale: 1.36,
+        scale: 0.98,
         crystalColor: 0x38bdf8,
         crystalEmissive: 0x0284c7,
         coreColor: 0xbae6fd,
@@ -1844,8 +2367,8 @@ export class WorldMap {
         health: 6500,
         tier: 3,
         buffLabel: '+12% Attack Power',
-        ringRadiusInner: 10.2,
-        ringRadiusOuter: 11.2,
+        ringRadiusInner: 7.45,
+        ringRadiusOuter: 8.15,
       },
     };
 
@@ -1944,9 +2467,18 @@ export class WorldMap {
       rootGroup.add(shrineShadow.mesh);
       this.worldBuildingShadowEntries.push(shrineShadow.entry);
 
-      // Scaled architectural container matching reference proportions
+      // Scaled architectural container matching reference proportions (kept straight and upright)
       const archGroup = new THREE.Group();
       archGroup.scale.setScalar(preset.scale);
+      archGroup.rotation.set(0, 0, 0);
+      archGroup.userData = {
+        isBuildingBody: true,
+        baseScale: preset.scale,
+        phase: idx * 0.95,
+        breathAmp: 0,
+        swayAmp: 0,
+        speed: 1.3,
+      };
       rootGroup.add(archGroup);
 
       // 1. Outer Stone Floor, Rim & Moat
@@ -2260,30 +2792,55 @@ export class WorldMap {
     this.animBuildingWardRings = [];
     this.animBuildingBlessingRings = [];
     this.animBuildingWardOrbs = [];
+    this.animBuildingBodies = [];
+    this.animCrownJewels = [];
+    const registerChild = (child: THREE.Object3D, idx: number) => {
+      const ud = child.userData;
+      if (!ud) return;
+      if (ud.isBanner) {
+        this.animBuildingBanners.push({ obj: child, idx });
+      } else if (ud.isDragonBanner) {
+        this.animBuildingDragonBanners.push({ obj: child, phase: Number(ud.phase || 0) });
+      } else if (ud.isPrayerFlag) {
+        this.animBuildingPrayerFlags.push({ obj: child, idx });
+      } else if (ud.isWardRing) {
+        this.animBuildingWardRings.push(child);
+      } else if (ud.isBlessingRing) {
+        this.animBuildingBlessingRings.push(child);
+      } else if (ud.isWardOrb) {
+        this.animBuildingWardOrbs.push({
+          obj: child,
+          radius: Number(ud.orbitRadius || 7.5),
+          speed: Number(ud.orbitSpeed || 1.6),
+          phase: Number(ud.orbitPhase || 0),
+        });
+      } else if (ud.isCrownJewel) {
+        this.animCrownJewels.push({
+          obj: child,
+          baseY: Number(ud.baseY ?? child.position.y),
+        });
+      } else if (ud.isBuildingBody) {
+        this.animBuildingBodies.push({
+          obj: child,
+          baseScale: Number(ud.baseScale ?? 1),
+          phase: Number(ud.phase ?? 0),
+          breathAmp: Number(ud.breathAmp ?? 0.013),
+          swayAmp: Number(ud.swayAmp ?? 0.006),
+          speed: Number(ud.speed ?? 1.25),
+        });
+      }
+    };
     const bGroups = this.buildingsGroup.children;
     for (let idx = 0; idx < bGroups.length; idx++) {
       const bChildren = bGroups[idx].children;
       for (let j = 0; j < bChildren.length; j++) {
         const child = bChildren[j];
-        const ud = child.userData;
-        if (!ud) continue;
-        if (ud.isBanner) {
-          this.animBuildingBanners.push({ obj: child, idx });
-        } else if (ud.isDragonBanner) {
-          this.animBuildingDragonBanners.push({ obj: child, phase: Number(ud.phase || 0) });
-        } else if (ud.isPrayerFlag) {
-          this.animBuildingPrayerFlags.push({ obj: child, idx });
-        } else if (ud.isWardRing) {
-          this.animBuildingWardRings.push(child);
-        } else if (ud.isBlessingRing) {
-          this.animBuildingBlessingRings.push(child);
-        } else if (ud.isWardOrb) {
-          this.animBuildingWardOrbs.push({
-            obj: child,
-            radius: Number(ud.orbitRadius || 7.5),
-            speed: Number(ud.orbitSpeed || 1.6),
-            phase: Number(ud.orbitPhase || 0),
-          });
+        registerChild(child, idx);
+        if (child.userData?.isBuildingBody) {
+          const bodyChildren = child.children;
+          for (let k = 0; k < bodyChildren.length; k++) {
+            registerChild(bodyChildren[k], idx);
+          }
         }
       }
     }
@@ -2590,6 +3147,8 @@ export class WorldMap {
       this.castleBurningMap.delete(c.id);
     }
     this.castleShadowEntries.length = 0;
+    this.myCastlePortcullisGroup = null;
+    this.myCastlePortcullisLift = 0;
 
     while (this.castlesGroup.children.length > 0) {
       const child = this.castlesGroup.children[0];
@@ -2620,7 +3179,8 @@ export class WorldMap {
       return m;
     };
 
-    for (const castle of this.castlesList) {
+    for (let castleIdx = 0; castleIdx < this.castlesList.length; castleIdx++) {
+      const castle = this.castlesList[castleIdx];
       const cGroup = new THREE.Group();
       const groundY = this.terrainGenerator.getHeightAt(castle.position[0], castle.position[2]);
       castle.position[1] = groundY;
@@ -2628,7 +3188,7 @@ export class WorldMap {
 
       const isMine = castle.isMyCastle;
       const isEnemy = castle.faction === 'enemy';
-      const s = isMine ? 1.18 : isEnemy ? 1.0 : 0.92;
+      const s = isMine ? 0.74 : isEnemy ? 0.65 : 0.60;
       const roofMat = isMine ? mats.myCastleRoof : isEnemy ? mats.enemyRoof : mats.allianceRoof;
       const bannerMat = isMine ? mats.dragonBanner : isEnemy ? mats.enemyBanner : mats.allianceBanner;
 
@@ -2648,13 +3208,24 @@ export class WorldMap {
       cGroup.add(castleShadow.mesh);
       this.castleShadowEntries.push(castleShadow.entry);
 
+      // Architectural body wrapper anchored at ground base (keeps shadow, ring, flames & badge steady)
+      const castleBodyGroup = new THREE.Group();
+      castleBodyGroup.userData = {
+        isCastleBody: true,
+        phase: castleIdx * 1.27,
+        breathAmp: isMine ? 0.013 : 0.014,
+        swayAmp: isMine ? 0.0055 : 0.0065,
+        speed: isMine ? 1.1 : 1.25,
+      };
+      cGroup.add(castleBodyGroup);
+
       // 1. Terrain-flush stepped stone foundation plinth + courtyard cobble deck
-      addPart(cGroup, new THREE.CylinderGeometry(12.2 * s, 13.8 * s, 2.2 * s, 8), mats.castleDarkStone, 0, 0.1 * s, 0);
-      addPart(cGroup, new THREE.BoxGeometry(17.2 * s, 1.3 * s, 17.2 * s), mats.castleStone, 0, 0.8 * s, 0);
+      addPart(castleBodyGroup, new THREE.CylinderGeometry(12.2 * s, 13.8 * s, 2.2 * s, 8), mats.castleDarkStone, 0, 0.1 * s, 0);
+      addPart(castleBodyGroup, new THREE.BoxGeometry(17.2 * s, 1.3 * s, 17.2 * s), mats.castleStone, 0, 0.8 * s, 0);
 
       // South entrance stone steps + bridge approach apron
-      addPart(cGroup, new THREE.BoxGeometry(5.6 * s, 0.9 * s, 3.2 * s), mats.castleDarkStone, 0, 0.45 * s, 9.8 * s);
-      addPart(cGroup, new THREE.BoxGeometry(4.4 * s, 0.45 * s, 2.4 * s), mats.castleStone, 0, 0.22 * s, 11.6 * s);
+      addPart(castleBodyGroup, new THREE.BoxGeometry(5.6 * s, 0.9 * s, 3.2 * s), mats.castleDarkStone, 0, 0.45 * s, 9.8 * s);
+      addPart(castleBodyGroup, new THREE.BoxGeometry(4.4 * s, 0.45 * s, 2.4 * s), mats.castleStone, 0, 0.22 * s, 11.6 * s);
 
       // 2. Perimeter Stone Curtain Walls + Timber Hoarding + Individual Crenellation Merlons
       const wallH = 3.8 * s;
@@ -2663,47 +3234,52 @@ export class WorldMap {
       const halfSpan = 7.4 * s;
 
       // North, West, East full curtain walls
-      addPart(cGroup, new THREE.BoxGeometry(wallSpan, wallH, wallThick), mats.castleStone, 0, 1.45 * s + wallH / 2, -halfSpan);
-      addPart(cGroup, new THREE.BoxGeometry(wallThick, wallH, wallSpan), mats.castleStone, -halfSpan, 1.45 * s + wallH / 2, 0);
-      addPart(cGroup, new THREE.BoxGeometry(wallThick, wallH, wallSpan), mats.castleStone, halfSpan, 1.45 * s + wallH / 2, 0);
+      addPart(castleBodyGroup, new THREE.BoxGeometry(wallSpan, wallH, wallThick), mats.castleStone, 0, 1.45 * s + wallH / 2, -halfSpan);
+      addPart(castleBodyGroup, new THREE.BoxGeometry(wallThick, wallH, wallSpan), mats.castleStone, -halfSpan, 1.45 * s + wallH / 2, 0);
+      addPart(castleBodyGroup, new THREE.BoxGeometry(wallThick, wallH, wallSpan), mats.castleStone, halfSpan, 1.45 * s + wallH / 2, 0);
       // South curtain wall split left & right of Gatehouse
-      addPart(cGroup, new THREE.BoxGeometry(4.6 * s, wallH, wallThick), mats.castleStone, -5.1 * s, 1.45 * s + wallH / 2, halfSpan);
-      addPart(cGroup, new THREE.BoxGeometry(4.6 * s, wallH, wallThick), mats.castleStone, 5.1 * s, 1.45 * s + wallH / 2, halfSpan);
+      addPart(castleBodyGroup, new THREE.BoxGeometry(4.6 * s, wallH, wallThick), mats.castleStone, -5.1 * s, 1.45 * s + wallH / 2, halfSpan);
+      addPart(castleBodyGroup, new THREE.BoxGeometry(4.6 * s, wallH, wallThick), mats.castleStone, 5.1 * s, 1.45 * s + wallH / 2, halfSpan);
 
       // Timber parapet walkway ledges inside walls
-      addPart(cGroup, new THREE.BoxGeometry(13.6 * s, 0.28 * s, 1.1 * s), mats.castleTimber, 0, 4.9 * s, -6.4 * s);
-      addPart(cGroup, new THREE.BoxGeometry(1.1 * s, 0.28 * s, 13.6 * s), mats.castleTimber, -6.4 * s, 4.9 * s, 0);
-      addPart(cGroup, new THREE.BoxGeometry(1.1 * s, 0.28 * s, 13.6 * s), mats.castleTimber, 6.4 * s, 4.9 * s, 0);
+      addPart(castleBodyGroup, new THREE.BoxGeometry(13.6 * s, 0.28 * s, 1.1 * s), mats.castleTimber, 0, 4.9 * s, -6.4 * s);
+      addPart(castleBodyGroup, new THREE.BoxGeometry(1.1 * s, 0.28 * s, 13.6 * s), mats.castleTimber, -6.4 * s, 4.9 * s, 0);
+      addPart(castleBodyGroup, new THREE.BoxGeometry(1.1 * s, 0.28 * s, 13.6 * s), mats.castleTimber, 6.4 * s, 4.9 * s, 0);
 
       // Stone merlons (battlement teeth) along curtain wall tops
       for (let m = -5.2; m <= 5.2; m += 2.6) {
-        addPart(cGroup, new THREE.BoxGeometry(1.1 * s, 0.9 * s, 0.85 * s), mats.castleDarkStone, m * s, 5.65 * s, -halfSpan);
-        addPart(cGroup, new THREE.BoxGeometry(0.85 * s, 0.9 * s, 1.1 * s), mats.castleDarkStone, -halfSpan, 5.65 * s, m * s);
-        addPart(cGroup, new THREE.BoxGeometry(0.85 * s, 0.9 * s, 1.1 * s), mats.castleDarkStone, halfSpan, 5.65 * s, m * s);
+        addPart(castleBodyGroup, new THREE.BoxGeometry(1.1 * s, 0.9 * s, 0.85 * s), mats.castleDarkStone, m * s, 5.65 * s, -halfSpan);
+        addPart(castleBodyGroup, new THREE.BoxGeometry(0.85 * s, 0.9 * s, 1.1 * s), mats.castleDarkStone, -halfSpan, 5.65 * s, m * s);
+        addPart(castleBodyGroup, new THREE.BoxGeometry(0.85 * s, 0.9 * s, 1.1 * s), mats.castleDarkStone, halfSpan, 5.65 * s, m * s);
       }
 
       // 3. Grand Twin-Tower South Gatehouse + Recessed Archway + Iron Portcullis + Oak Drawbridge
-      addPart(cGroup, new THREE.CylinderGeometry(1.45 * s, 1.65 * s, 6.8 * s, 8), mats.castleStone, -2.55 * s, 3.8 * s, 8.0 * s);
-      addPart(cGroup, new THREE.CylinderGeometry(1.45 * s, 1.65 * s, 6.8 * s, 8), mats.castleStone, 2.55 * s, 3.8 * s, 8.0 * s);
-      addPart(cGroup, new THREE.ConeGeometry(1.9 * s, 2.5 * s, 8), roofMat, -2.55 * s, 8.3 * s, 8.0 * s);
-      addPart(cGroup, new THREE.ConeGeometry(1.9 * s, 2.5 * s, 8), roofMat, 2.55 * s, 8.3 * s, 8.0 * s);
+      addPart(castleBodyGroup, new THREE.CylinderGeometry(1.45 * s, 1.65 * s, 6.8 * s, 8), mats.castleStone, -2.55 * s, 3.8 * s, 8.0 * s);
+      addPart(castleBodyGroup, new THREE.CylinderGeometry(1.45 * s, 1.65 * s, 6.8 * s, 8), mats.castleStone, 2.55 * s, 3.8 * s, 8.0 * s);
+      addPart(castleBodyGroup, new THREE.ConeGeometry(1.9 * s, 2.5 * s, 8), roofMat, -2.55 * s, 8.3 * s, 8.0 * s);
+      addPart(castleBodyGroup, new THREE.ConeGeometry(1.9 * s, 2.5 * s, 8), roofMat, 2.55 * s, 8.3 * s, 8.0 * s);
       // Gatehouse bridge span & upper watch gallery
-      addPart(cGroup, new THREE.BoxGeometry(4.2 * s, 2.2 * s, 2.2 * s), mats.castlePlaster, 0, 5.5 * s, 7.9 * s);
-      addPart(cGroup, new THREE.BoxGeometry(4.8 * s, 0.7 * s, 2.8 * s), roofMat, 0, 6.95 * s, 7.9 * s);
-      // Dark recessed gateway portal & iron portcullis grille bars
-      addPart(cGroup, new THREE.BoxGeometry(2.8 * s, 3.1 * s, 1.4 * s), mats.darkCavern, 0, 2.75 * s, 7.6 * s);
-      for (let bar = -1.0; bar <= 1.0; bar += 0.5) {
-        addPart(cGroup, new THREE.CylinderGeometry(0.06 * s, 0.06 * s, 2.9 * s, 5), mats.wroughtIron, bar * s, 2.75 * s, 8.35 * s);
+      addPart(castleBodyGroup, new THREE.BoxGeometry(4.2 * s, 2.2 * s, 2.2 * s), mats.castlePlaster, 0, 5.5 * s, 7.9 * s);
+      addPart(castleBodyGroup, new THREE.BoxGeometry(4.8 * s, 0.7 * s, 2.8 * s), roofMat, 0, 6.95 * s, 7.9 * s);
+      // Dark recessed gateway portal & animated iron portcullis grille bars
+      addPart(castleBodyGroup, new THREE.BoxGeometry(2.8 * s, 3.1 * s, 1.4 * s), mats.darkCavern, 0, 2.75 * s, 7.6 * s);
+      const portcullisParent = isMine ? new THREE.Group() : castleBodyGroup;
+      if (isMine) {
+        castleBodyGroup.add(portcullisParent);
+        this.myCastlePortcullisGroup = portcullisParent;
       }
-      addPart(cGroup, new THREE.BoxGeometry(2.6 * s, 0.1 * s, 0.1 * s), mats.wroughtIron, 0, 2.2 * s, 8.35 * s);
-      addPart(cGroup, new THREE.BoxGeometry(2.6 * s, 0.1 * s, 0.1 * s), mats.wroughtIron, 0, 3.2 * s, 8.35 * s);
+      for (let bar = -1.0; bar <= 1.0; bar += 0.5) {
+        addPart(portcullisParent, new THREE.CylinderGeometry(0.06 * s, 0.06 * s, 2.9 * s, 5), mats.wroughtIron, bar * s, 2.75 * s, 8.35 * s);
+      }
+      addPart(portcullisParent, new THREE.BoxGeometry(2.6 * s, 0.1 * s, 0.1 * s), mats.wroughtIron, 0, 2.2 * s, 8.35 * s);
+      addPart(portcullisParent, new THREE.BoxGeometry(2.6 * s, 0.1 * s, 0.1 * s), mats.wroughtIron, 0, 3.2 * s, 8.35 * s);
       // Lowered oak drawbridge planks over front stone approach
-      addPart(cGroup, new THREE.BoxGeometry(3.2 * s, 0.24 * s, 3.6 * s), mats.castleTimber, 0, 1.05 * s, 9.8 * s);
+      addPart(castleBodyGroup, new THREE.BoxGeometry(3.2 * s, 0.24 * s, 3.6 * s), mats.castleTimber, 0, 1.05 * s, 9.8 * s);
       // Twin wrought-iron gatehouse fire braziers
       for (const bx of [-3.9 * s, 3.9 * s]) {
-        addPart(cGroup, new THREE.CylinderGeometry(0.35 * s, 0.45 * s, 1.2 * s, 6), mats.castleDarkStone, bx, 1.4 * s, 9.6 * s);
-        addPart(cGroup, new THREE.CylinderGeometry(0.45 * s, 0.25 * s, 0.35 * s, 8), mats.wroughtIron, bx, 2.1 * s, 9.6 * s);
-        const flame = addPart(cGroup, new THREE.ConeGeometry(0.28 * s, 0.75 * s, 6), mats.flameEmber, bx, 2.55 * s, 9.6 * s);
+        addPart(castleBodyGroup, new THREE.CylinderGeometry(0.35 * s, 0.45 * s, 1.2 * s, 6), mats.castleDarkStone, bx, 1.4 * s, 9.6 * s);
+        addPart(castleBodyGroup, new THREE.CylinderGeometry(0.45 * s, 0.25 * s, 0.35 * s, 8), mats.wroughtIron, bx, 2.1 * s, 9.6 * s);
+        const flame = addPart(castleBodyGroup, new THREE.ConeGeometry(0.28 * s, 0.75 * s, 6), mats.flameEmber, bx, 2.55 * s, 9.6 * s);
         flame.castShadow = false;
         flame.userData = { isBrazierFlame: true, phase: bx };
       }
@@ -2715,35 +3291,35 @@ export class WorldMap {
         [-7.6 * s, 7.6 * s],
         [7.6 * s, 7.6 * s],
       ]) {
-        addPart(cGroup, new THREE.CylinderGeometry(2.05 * s, 2.4 * s, 8.2 * s, 10), mats.castleStone, tx, 4.6 * s, tz);
-        addPart(cGroup, new THREE.CylinderGeometry(2.4 * s, 2.1 * s, 0.85 * s, 10), mats.castleDarkStone, tx, 8.9 * s, tz);
-        addPart(cGroup, new THREE.CylinderGeometry(2.25 * s, 2.25 * s, 0.45 * s, 10), mats.castleTimber, tx, 9.5 * s, tz);
-        addPart(cGroup, new THREE.ConeGeometry(2.7 * s, 3.3 * s, 10), roofMat, tx, 11.3 * s, tz);
-        addPart(cGroup, new THREE.CylinderGeometry(0.08 * s, 0.14 * s, 1.1 * s, 6), mats.agedBrass, tx, 13.2 * s, tz);
+        addPart(castleBodyGroup, new THREE.CylinderGeometry(2.05 * s, 2.4 * s, 8.2 * s, 10), mats.castleStone, tx, 4.6 * s, tz);
+        addPart(castleBodyGroup, new THREE.CylinderGeometry(2.4 * s, 2.1 * s, 0.85 * s, 10), mats.castleDarkStone, tx, 8.9 * s, tz);
+        addPart(castleBodyGroup, new THREE.CylinderGeometry(2.25 * s, 2.25 * s, 0.45 * s, 10), mats.castleTimber, tx, 9.5 * s, tz);
+        addPart(castleBodyGroup, new THREE.ConeGeometry(2.7 * s, 3.3 * s, 10), roofMat, tx, 11.3 * s, tz);
+        addPart(castleBodyGroup, new THREE.CylinderGeometry(0.08 * s, 0.14 * s, 1.1 * s, 6), mats.agedBrass, tx, 13.2 * s, tz);
       }
 
       // 5. Courtyard Support Buildings (Forge/Smithy Chimney + Timber Supply Stables + Stone Well)
       if (isMine) {
         // Courtyard Smithy Forge with glowing furnace & stone chimney
-        addPart(cGroup, new THREE.BoxGeometry(3.2 * s, 2.4 * s, 2.6 * s), mats.castleDarkStone, -4.4 * s, 2.5 * s, 2.8 * s);
-        const smithyRoof = addPart(cGroup, new THREE.ConeGeometry(2.5 * s, 1.5 * s, 4), roofMat, -4.4 * s, 4.4 * s, 2.8 * s);
+        addPart(castleBodyGroup, new THREE.BoxGeometry(3.2 * s, 2.4 * s, 2.6 * s), mats.castleDarkStone, -4.4 * s, 2.5 * s, 2.8 * s);
+        const smithyRoof = addPart(castleBodyGroup, new THREE.ConeGeometry(2.5 * s, 1.5 * s, 4), roofMat, -4.4 * s, 4.4 * s, 2.8 * s);
         smithyRoof.rotation.y = Math.PI / 4;
-        addPart(cGroup, new THREE.BoxGeometry(0.75 * s, 3.8 * s, 0.75 * s), mats.castleDarkStone, -5.4 * s, 3.6 * s, 2.4 * s);
+        addPart(castleBodyGroup, new THREE.BoxGeometry(0.75 * s, 3.8 * s, 0.75 * s), mats.castleDarkStone, -5.4 * s, 3.6 * s, 2.4 * s);
 
         // Courtyard Granary & Timber Stables
-        addPart(cGroup, new THREE.BoxGeometry(3.4 * s, 2.2 * s, 2.8 * s), mats.castleTimber, 4.5 * s, 2.4 * s, 2.6 * s);
-        const stableRoof = addPart(cGroup, new THREE.ConeGeometry(2.6 * s, 1.6 * s, 4), roofMat, 4.5 * s, 4.2 * s, 2.6 * s);
+        addPart(castleBodyGroup, new THREE.BoxGeometry(3.4 * s, 2.2 * s, 2.8 * s), mats.castleTimber, 4.5 * s, 2.4 * s, 2.6 * s);
+        const stableRoof = addPart(castleBodyGroup, new THREE.ConeGeometry(2.6 * s, 1.6 * s, 4), roofMat, 4.5 * s, 4.2 * s, 2.6 * s);
         stableRoof.rotation.y = Math.PI / 4;
 
         // Courtyard Water Well
-        addPart(cGroup, new THREE.CylinderGeometry(0.85 * s, 0.95 * s, 0.75 * s, 10), mats.castleDarkStone, 4.0 * s, 1.75 * s, -3.5 * s);
-        addPart(cGroup, new THREE.CylinderGeometry(0.08 * s, 0.08 * s, 1.6 * s, 6), mats.castleTimber, 3.3 * s, 2.4 * s, -3.5 * s);
-        addPart(cGroup, new THREE.CylinderGeometry(0.08 * s, 0.08 * s, 1.6 * s, 6), mats.castleTimber, 4.7 * s, 2.4 * s, -3.5 * s);
-        addPart(cGroup, new THREE.BoxGeometry(1.8 * s, 0.35 * s, 1.2 * s), roofMat, 4.0 * s, 3.3 * s, -3.5 * s);
+        addPart(castleBodyGroup, new THREE.CylinderGeometry(0.85 * s, 0.95 * s, 0.75 * s, 10), mats.castleDarkStone, 4.0 * s, 1.75 * s, -3.5 * s);
+        addPart(castleBodyGroup, new THREE.CylinderGeometry(0.08 * s, 0.08 * s, 1.6 * s, 6), mats.castleTimber, 3.3 * s, 2.4 * s, -3.5 * s);
+        addPart(castleBodyGroup, new THREE.CylinderGeometry(0.08 * s, 0.08 * s, 1.6 * s, 6), mats.castleTimber, 4.7 * s, 2.4 * s, -3.5 * s);
+        addPart(castleBodyGroup, new THREE.BoxGeometry(1.8 * s, 0.35 * s, 1.2 * s), roofMat, 4.0 * s, 3.3 * s, -3.5 * s);
       }
 
       // 6. Grand Multi-Story Central Royal Citadel Keep (Stone Lower Keep + Half-Timbered Upper Keep + Tiered Roofs)
-      addPart(cGroup, new THREE.BoxGeometry(8.2 * s, 6.2 * s, 7.6 * s), mats.castleStone, 0, 4.5 * s, -1.0 * s);
+      addPart(castleBodyGroup, new THREE.BoxGeometry(8.2 * s, 6.2 * s, 7.6 * s), mats.castleStone, 0, 4.5 * s, -1.0 * s);
       // Four stone corner buttress pilasters on the Keep
       for (const [px, pz] of [
         [-4.1 * s, -4.8 * s],
@@ -2751,43 +3327,43 @@ export class WorldMap {
         [-4.1 * s, 2.8 * s],
         [4.1 * s, 2.8 * s],
       ]) {
-        addPart(cGroup, new THREE.BoxGeometry(1.1 * s, 6.6 * s, 1.1 * s), mats.castleDarkStone, px, 4.7 * s, pz);
+        addPart(castleBodyGroup, new THREE.BoxGeometry(1.1 * s, 6.6 * s, 1.1 * s), mats.castleDarkStone, px, 4.7 * s, pz);
       }
       // Mid-tier timber & plaster overhang gallery
-      addPart(cGroup, new THREE.BoxGeometry(8.8 * s, 0.65 * s, 8.2 * s), mats.castleTimber, 0, 7.8 * s, -1.0 * s);
-      addPart(cGroup, new THREE.BoxGeometry(7.2 * s, 3.6 * s, 6.6 * s), mats.castlePlaster, 0, 9.8 * s, -1.0 * s);
+      addPart(castleBodyGroup, new THREE.BoxGeometry(8.8 * s, 0.65 * s, 8.2 * s), mats.castleTimber, 0, 7.8 * s, -1.0 * s);
+      addPart(castleBodyGroup, new THREE.BoxGeometry(7.2 * s, 3.6 * s, 6.6 * s), mats.castlePlaster, 0, 9.8 * s, -1.0 * s);
 
       // Warm lit mullioned windows on the upper Royal Keep
       for (const wx of [-1.8 * s, 0, 1.8 * s]) {
-        addPart(cGroup, new THREE.BoxGeometry(0.65 * s, 1.15 * s, 0.25 * s), mats.warmWindow, wx, 9.9 * s, 2.32 * s);
-        addPart(cGroup, new THREE.BoxGeometry(0.65 * s, 1.15 * s, 0.25 * s), mats.warmWindow, wx, 9.9 * s, -4.32 * s);
+        addPart(castleBodyGroup, new THREE.BoxGeometry(0.65 * s, 1.15 * s, 0.25 * s), mats.warmWindow, wx, 9.9 * s, 2.32 * s);
+        addPart(castleBodyGroup, new THREE.BoxGeometry(0.65 * s, 1.15 * s, 0.25 * s), mats.warmWindow, wx, 9.9 * s, -4.32 * s);
       }
       for (const wz of [-2.4 * s, 0.4 * s]) {
-        addPart(cGroup, new THREE.BoxGeometry(0.25 * s, 1.15 * s, 0.65 * s), mats.warmWindow, -3.62 * s, 9.9 * s, wz);
-        addPart(cGroup, new THREE.BoxGeometry(0.25 * s, 1.15 * s, 0.65 * s), mats.warmWindow, 3.62 * s, 9.9 * s, wz);
+        addPart(castleBodyGroup, new THREE.BoxGeometry(0.25 * s, 1.15 * s, 0.65 * s), mats.warmWindow, -3.62 * s, 9.9 * s, wz);
+        addPart(castleBodyGroup, new THREE.BoxGeometry(0.25 * s, 1.15 * s, 0.65 * s), mats.warmWindow, 3.62 * s, 9.9 * s, wz);
       }
 
       // Lower Keep roof eaves skirt + Main Pitched Citadel Keep Roof + Royal Turret Spire
-      const keepEaveRoof = addPart(cGroup, new THREE.ConeGeometry(7.3 * s, 2.6 * s, 4), roofMat, 0, 12.6 * s, -1.0 * s);
+      const keepEaveRoof = addPart(castleBodyGroup, new THREE.ConeGeometry(7.3 * s, 2.6 * s, 4), roofMat, 0, 12.6 * s, -1.0 * s);
       keepEaveRoof.rotation.y = Math.PI / 4;
-      addPart(cGroup, new THREE.BoxGeometry(3.8 * s, 2.4 * s, 3.8 * s), mats.castlePlaster, 0, 14.1 * s, -1.0 * s);
-      const upperPeakRoof = addPart(cGroup, new THREE.ConeGeometry(3.5 * s, 3.2 * s, 4), roofMat, 0, 16.7 * s, -1.0 * s);
+      addPart(castleBodyGroup, new THREE.BoxGeometry(3.8 * s, 2.4 * s, 3.8 * s), mats.castlePlaster, 0, 14.1 * s, -1.0 * s);
+      const upperPeakRoof = addPart(castleBodyGroup, new THREE.ConeGeometry(3.5 * s, 3.2 * s, 4), roofMat, 0, 16.7 * s, -1.0 * s);
       upperPeakRoof.rotation.y = Math.PI / 4;
       // Gilded Bronze Royal Spire Finial
-      addPart(cGroup, new THREE.CylinderGeometry(0.1 * s, 0.22 * s, 2.0 * s, 8), mats.agedBrass, 0, 18.8 * s, -1.0 * s);
-      addPart(cGroup, new THREE.OctahedronGeometry(0.45 * s, 0), mats.agedBrass, 0, 19.9 * s, -1.0 * s);
+      addPart(castleBodyGroup, new THREE.CylinderGeometry(0.1 * s, 0.22 * s, 2.0 * s, 8), mats.agedBrass, 0, 18.8 * s, -1.0 * s);
+      addPart(castleBodyGroup, new THREE.OctahedronGeometry(0.45 * s, 0), mats.agedBrass, 0, 19.9 * s, -1.0 * s);
 
       // 7. Fluttering Imperial Dragon Banners (My Castle) or Alliance Standards
       for (const [bx, ph] of [
         [-3.4 * s, 0],
         [3.4 * s, 1.8],
       ]) {
-        addPart(cGroup, new THREE.CylinderGeometry(0.06 * s, 0.07 * s, 4.4 * s, 6), mats.agedBrass, bx, 10.6 * s, 6.9 * s);
+        addPart(castleBodyGroup, new THREE.CylinderGeometry(0.06 * s, 0.07 * s, 4.4 * s, 6), mats.agedBrass, bx, 10.6 * s, 6.9 * s);
         const flagMesh = new THREE.Mesh(new THREE.PlaneGeometry(1.25 * s, 2.3 * s), bannerMat);
         flagMesh.position.set(bx, 11.4 * s, 7.6 * s);
         flagMesh.castShadow = true;
         flagMesh.userData = { isDragonBanner: true, phase: ph };
-        cGroup.add(flagMesh);
+        castleBodyGroup.add(flagMesh);
       }
 
       // Ground Aura Ring (Emerald for My Castle, Crimson for Enemy Citadel, Royal Blue for Alliance Castle)
@@ -2817,8 +3393,8 @@ export class WorldMap {
         isMine ? '👑 MY CASTLE 👑' : isEnemy ? '☠️ ENEMY CITADEL · ATTACK' : `⚔️ [${castle.position[0]}, ${castle.position[2]}] ALLIANCE`,
         isMine ? '#10b981' : isEnemy ? '#ef4444' : '#38bdf8',
         isMine ? '#fde047' : isEnemy ? '#fca5a5' : '#93c5fd',
-        isMine ? 17.5 : isEnemy ? 15.5 : 14.5,
-        isMine ? 5.2 : 4.4
+        isMine ? 13.0 : isEnemy ? 12.0 : 11.4,
+        isMine ? 3.9 : 3.5
       );
       badge.position.set(0, 22.8 * s, 0);
       cGroup.add(badge);
@@ -2829,10 +3405,17 @@ export class WorldMap {
         badgeY: 22.8 * s,
       });
 
-      // Update Army Home Position when placing My Castle
+      // Update Army Home Position & Living Castle Anchor when placing My Castle
       if (isMine) {
-        const gateZ = castle.position[2] + 13;
-        const gateY = this.terrainGenerator.getHeightAt(castle.position[0], gateZ);
+        this.myCastleAnchor = {
+          x: castle.position[0],
+          y: groundY,
+          z: castle.position[2],
+          scale: s,
+        };
+        this.rebuildMyCastleLivingDetails();
+        const gateZ = castle.position[2] + 6.4 * s;
+        const gateY = Math.max(groundY + 1.15 * s, this.terrainGenerator.getHeightAt(castle.position[0], gateZ));
         this.armyHomePos.set(castle.position[0], gateY, gateZ);
         if (this.armyState === 'IDLE') {
           this.armyPos.copy(this.armyHomePos);
@@ -2887,7 +3470,7 @@ export class WorldMap {
         ownerFaction: isEnemy ? 'enemy' : 'alliance',
         level: castle.level,
         position: castle.position,
-        radius: castle.radius,
+        radius: Math.max(8, Math.round(castle.radius * s * 10) / 10),
         health: enemyMaxHp,
         maxHealth: enemyMaxHp,
         power: castle.power,
@@ -2924,7 +3507,6 @@ export class WorldMap {
     }
     this.rebuildCastleAnimCache();
 
-    this.rebuildDebugCollisionBoxes();
     this.onCastlesUpdated?.(this.castlesList);
 
     if (focusMyCastle && this.cameraController && myCastle) {
@@ -2938,17 +3520,35 @@ export class WorldMap {
   private rebuildCastleAnimCache() {
     this.animCastleDragonBanners = [];
     this.animCastleBrazierFlames = [];
+    this.animCastleBodies = [];
+    const inspectChild = (child: THREE.Object3D) => {
+      const ud = child.userData;
+      if (!ud) return;
+      if (ud.isDragonBanner) {
+        this.animCastleDragonBanners.push({ obj: child, phase: Number(ud.phase || 0) });
+      } else if (ud.isBrazierFlame) {
+        this.animCastleBrazierFlames.push({ obj: child, phase: Number(ud.phase || 0) });
+      } else if (ud.isCastleBody) {
+        this.animCastleBodies.push({
+          obj: child,
+          phase: Number(ud.phase || 0),
+          breathAmp: Number(ud.breathAmp || 0.013),
+          swayAmp: Number(ud.swayAmp || 0.006),
+          speed: Number(ud.speed || 1.2),
+        });
+      }
+    };
     const castleGroups = this.castlesGroup.children;
     for (let idx = 0; idx < castleGroups.length; idx++) {
       const cChildren = castleGroups[idx].children;
       for (let j = 0; j < cChildren.length; j++) {
         const child = cChildren[j];
-        const ud = child.userData;
-        if (!ud) continue;
-        if (ud.isDragonBanner) {
-          this.animCastleDragonBanners.push({ obj: child, phase: Number(ud.phase || 0) });
-        } else if (ud.isBrazierFlame) {
-          this.animCastleBrazierFlames.push({ obj: child, phase: Number(ud.phase || 0) });
+        inspectChild(child);
+        if (child.userData?.isCastleBody) {
+          const bodyChildren = child.children;
+          for (let k = 0; k < bodyChildren.length; k++) {
+            inspectChild(bodyChildren[k]);
+          }
         }
       }
     }
@@ -3246,17 +3846,54 @@ export class WorldMap {
       const hpVal = entity.maxHealth || entity.health || 2000;
       const hpText = hpVal >= 1000 ? `${(hpVal / 1000).toFixed(hpVal % 1000 === 0 ? 0 : 1)}K HP` : `${hpVal} HP`;
       const isGoblin = entity.subtype === 'goblin';
-      const borderCol = isBoss ? '#ef4444' : isGoblin ? '#facc15' : lvl >= 7 ? '#38bdf8' : lvl >= 4 ? '#fb923c' : '#22c55e';
-      const accentCol = isBoss ? '#e9d5ff' : isGoblin ? '#fef08a' : lvl >= 7 ? '#bae6fd' : lvl >= 4 ? '#fed7aa' : '#86efac';
+      const isBear = entity.subtype === 'bear';
+      const isWolf = entity.subtype === 'wolf';
+      const isRabbit = entity.subtype === 'rabbit';
+      const borderCol = isBoss
+        ? '#ef4444'
+        : isGoblin
+          ? '#facc15'
+          : isBear
+            ? '#f59e0b'
+            : isWolf
+              ? '#60a5fa'
+              : isRabbit
+                ? '#4ade80'
+                : lvl >= 7
+                  ? '#38bdf8'
+                  : lvl >= 4
+                    ? '#fb923c'
+                    : '#22c55e';
+      const accentCol = isBoss
+        ? '#e9d5ff'
+        : isGoblin
+          ? '#fef08a'
+          : isBear
+            ? '#fde68a'
+            : isWolf
+              ? '#bfdbfe'
+              : isRabbit
+                ? '#bbf7d0'
+                : lvl >= 7
+                  ? '#bae6fd'
+                  : lvl >= 4
+                    ? '#fed7aa'
+                    : '#86efac';
       const headerLabel = isBoss
         ? '★ DRAGO WORLD BOSS ★'
         : isGoblin
           ? '💰 TREASURE RALLY'
-          : entity.subtype === 'death_knight'
-            ? '❄ DEATH KNIGHT · RALLY'
-            : entity.subtype === 'skeleton'
-              ? '☠ SKELETON · RALLY'
-              : '⚔ ORC · RALLY';
+          : isBear
+            ? '🐻 BEAR · WILDLIFE'
+            : isWolf
+              ? '🐺 WOLF · PACK'
+              : isRabbit
+                ? '🐇 RABBIT · WILDLIFE'
+                : entity.subtype === 'death_knight'
+                  ? '❄ DEATH KNIGHT · RALLY'
+                  : entity.subtype === 'skeleton'
+                    ? '☠ SKELETON · RALLY'
+                    : '⚔ ORC · RALLY';
       const badgeW = isBoss ? 14.2 : 11.0;
       const badgeH = isBoss ? 4.1 : 3.3;
 
@@ -3446,17 +4083,29 @@ export class WorldMap {
       // freshly cut stump with embedded felling axe, log wagon, and living swaying cedar trees.
       addPart(rGroup, new THREE.CylinderGeometry(4.8, 5.4, 0.35, 10), mats.farmlandSoil, 0, -0.05, 0);
 
-      // Open-sided cedar sawmill shed
+      const resPhase = rData.position[0] * 0.017 + rData.position[2] * 0.013;
+
+      // Open-sided cedar sawmill shed (gently breathes)
+      const shedGroup = new THREE.Group();
+      shedGroup.position.set(-1.6, 0.1, -1.4);
+      shedGroup.userData = {
+        isResourceBuildingBody: true,
+        phase: resPhase,
+        breathAmp: 0.014,
+        swayAmp: 0.007,
+        speed: 1.5,
+      };
       for (const [px, pz] of [
-        [-2.8, -2.5],
-        [-0.4, -2.5],
-        [-2.8, -0.3],
-        [-0.4, -0.3],
+        [-1.2, -1.1],
+        [1.2, -1.1],
+        [-1.2, 1.1],
+        [1.2, 1.1],
       ]) {
-        addPart(rGroup, new THREE.CylinderGeometry(0.14, 0.16, 2.3, 6), mats.castleTimber, px, 1.15, pz);
+        addPart(shedGroup, new THREE.CylinderGeometry(0.14, 0.16, 2.3, 6), mats.castleTimber, px, 1.05, pz);
       }
-      const shedRoof = addPart(rGroup, new THREE.BoxGeometry(3.2, 0.22, 2.9), mats.myCastleRoof, -1.6, 2.45, -1.4);
+      const shedRoof = addPart(shedGroup, new THREE.BoxGeometry(3.2, 0.22, 2.9), mats.myCastleRoof, 0, 2.35, 0);
       shedRoof.rotation.x = 0.22;
+      rGroup.add(shedGroup);
 
       // Saw bench & animated spinning steel circular saw blade
       addPart(rGroup, new THREE.BoxGeometry(1.9, 0.65, 0.9), mats.castleTimber, -1.6, 0.48, -1.4);
@@ -3541,11 +4190,23 @@ export class WorldMap {
       // Timber A-frame wheel support
       addPart(rGroup, new THREE.CylinderGeometry(0.1, 0.12, 1.8, 6), mats.castleTimber, 2.9, 0.85, 0.5);
 
+      const farmPhase = rData.position[0] * 0.019 + rData.position[2] * 0.011;
+
       // Rustic Granary Barn / Farmhouse with pitched terracotta roof & burlap grain sacks
-      addPart(rGroup, new THREE.BoxGeometry(2.3, 0.6, 2.2), mats.castleStone, 2.0, 0.55, -2.0);
-      addPart(rGroup, new THREE.BoxGeometry(2.15, 1.4, 2.05), mats.castleTimber, 2.0, 1.5, -2.0);
-      const barnRoof = addPart(rGroup, new THREE.ConeGeometry(1.85, 1.3, 4), mats.myCastleRoof, 2.0, 2.8, -2.0);
+      const barnGroup = new THREE.Group();
+      barnGroup.position.set(2.0, 0.25, -2.0);
+      barnGroup.userData = {
+        isResourceBuildingBody: true,
+        phase: farmPhase,
+        breathAmp: 0.015,
+        swayAmp: 0.0065,
+        speed: 1.45,
+      };
+      addPart(barnGroup, new THREE.BoxGeometry(2.3, 0.6, 2.2), mats.castleStone, 0, 0.3, 0);
+      addPart(barnGroup, new THREE.BoxGeometry(2.15, 1.4, 2.05), mats.castleTimber, 0, 1.25, 0);
+      const barnRoof = addPart(barnGroup, new THREE.ConeGeometry(1.85, 1.3, 4), mats.myCastleRoof, 0, 2.55, 0);
       barnRoof.rotation.y = Math.PI / 4;
+      rGroup.add(barnGroup);
 
       // Stacked hay bales & grain sacks
       const bale1 = addPart(rGroup, new THREE.CylinderGeometry(0.4, 0.4, 0.72, 10), mats.hayStraw, -2.4, 0.62, 2.2);
@@ -3557,10 +4218,19 @@ export class WorldMap {
 
       // Animated Timber Windmill on Lv.2+ farms
       if ((rData.level ?? 1) >= 2) {
-        addPart(rGroup, new THREE.CylinderGeometry(0.7, 1.05, 3.0, 8), mats.castlePlaster, -2.4, 1.7, -2.1);
-        addPart(rGroup, new THREE.ConeGeometry(0.92, 1.1, 8), mats.myCastleRoof, -2.4, 3.65, -2.1);
+        const millTowerGroup = new THREE.Group();
+        millTowerGroup.position.set(-2.4, 0.2, -2.1);
+        millTowerGroup.userData = {
+          isResourceBuildingBody: true,
+          phase: farmPhase + 1.1,
+          breathAmp: 0.013,
+          swayAmp: 0.008,
+          speed: 1.35,
+        };
+        addPart(millTowerGroup, new THREE.CylinderGeometry(0.7, 1.05, 3.0, 8), mats.castlePlaster, 0, 1.5, 0);
+        addPart(millTowerGroup, new THREE.ConeGeometry(0.92, 1.1, 8), mats.myCastleRoof, 0, 3.45, 0);
         const sailHub = new THREE.Group();
-        sailHub.position.set(-2.4, 2.85, -1.25);
+        sailHub.position.set(0, 2.65, 0.85);
         sailHub.userData = { isWindmillBlades: true };
         for (let b = 0; b < 4; b++) {
           const arm = new THREE.Group();
@@ -3569,7 +4239,8 @@ export class WorldMap {
           addPart(arm, new THREE.BoxGeometry(0.45, 1.3, 0.04), mats.sailCanvas, 0.26, 0.95, 0.03);
           sailHub.add(arm);
         }
-        rGroup.add(sailHub);
+        millTowerGroup.add(sailHub);
+        rGroup.add(millTowerGroup);
       }
 
       // Split-rail wooden fence posts
@@ -3819,31 +4490,49 @@ export class WorldMap {
     this.animMineWheels = [];
     this.animFoliageCanopies = [];
     this.animGoldGlints = [];
+    this.animResourceBuildings = [];
+    const registerResMesh = (mesh: THREE.Object3D, idx: number) => {
+      const ud = mesh.userData;
+      if (!ud) return;
+      if (ud.belowTagDist) {
+        this.animResBelowTags.push({
+          obj: mesh,
+          dist: Number(ud.belowTagDist),
+          y: Number(ud.belowTagY ?? 0.9),
+        });
+      } else if (ud.isWaterwheel) {
+        this.animWaterwheels.push(mesh);
+      } else if (ud.isWindmillBlades) {
+        this.animWindmills.push(mesh);
+      } else if (ud.isSawBlade) {
+        this.animSawBlades.push(mesh);
+      } else if (ud.isMineWheel) {
+        this.animMineWheels.push(mesh);
+      } else if (ud.isFoliageCanopy) {
+        this.animFoliageCanopies.push({ obj: mesh, idx });
+      } else if (ud.isGoldGlint) {
+        this.animGoldGlints.push({ obj: mesh, phase: Number(ud.phase || 0) });
+      } else if (ud.isResourceBuildingBody) {
+        this.animResourceBuildings.push({
+          obj: mesh,
+          phase: Number(ud.phase || 0),
+          breathAmp: Number(ud.breathAmp || 0.014),
+          swayAmp: Number(ud.swayAmp || 0.007),
+          speed: Number(ud.speed || 1.45),
+        });
+      }
+    };
     const resGroups = this.resourcesGroup.children;
     for (let idx = 0; idx < resGroups.length; idx++) {
       const rChildren = resGroups[idx].children;
       for (let j = 0; j < rChildren.length; j++) {
         const mesh = rChildren[j];
-        const ud = mesh.userData;
-        if (!ud) continue;
-        if (ud.belowTagDist) {
-          this.animResBelowTags.push({
-            obj: mesh,
-            dist: Number(ud.belowTagDist),
-            y: Number(ud.belowTagY ?? 0.9),
-          });
-        } else if (ud.isWaterwheel) {
-          this.animWaterwheels.push(mesh);
-        } else if (ud.isWindmillBlades) {
-          this.animWindmills.push(mesh);
-        } else if (ud.isSawBlade) {
-          this.animSawBlades.push(mesh);
-        } else if (ud.isMineWheel) {
-          this.animMineWheels.push(mesh);
-        } else if (ud.isFoliageCanopy) {
-          this.animFoliageCanopies.push({ obj: mesh, idx });
-        } else if (ud.isGoldGlint) {
-          this.animGoldGlints.push({ obj: mesh, phase: Number(ud.phase || 0) });
+        registerResMesh(mesh, idx);
+        if (mesh.userData?.isResourceBuildingBody) {
+          const subChildren = mesh.children;
+          for (let k = 0; k < subChildren.length; k++) {
+            registerResMesh(subChildren[k], idx);
+          }
         }
       }
     }
@@ -4272,15 +4961,21 @@ export class WorldMap {
   }
 
   private initCameraController(
-    onCameraUpdate?: (info: { x: number; y: number; z: number; zoom: number }) => void
+    onCameraUpdate?: (info: {
+      x: number;
+      y: number;
+      z: number;
+      zoom: number;
+      yaw: number;
+      minZoom?: number;
+      maxZoom?: number;
+    }) => void
   ) {
     this.cameraController = new CameraController({
       domElement: this.container,
       camera: null as any,
       terrainGenerator: this.terrainGenerator,
       initialTarget: [1600, 10, 1568],
-      minZoom: 0.023,
-      maxZoom: 3.2,
       onUpdate: onCameraUpdate,
       onSelectObject: this.handleObjectSelection,
       pickableObjects: this.pickableObjects,
@@ -4300,20 +4995,16 @@ export class WorldMap {
     obj: THREE.Object3D | null,
     screenPos: { x: number; y: number } | null
   ) => {
-    // When in 3D Inside Kingdom mode, handle 3D courtyard plot selection & merging
+    // When in 3D Inside Kingdom mode, handle 3D courtyard plot selection
     if (this.currentSceneMode === 'kingdom') {
       if (!obj) return;
-      let curPlotObj: THREE.Object3D | null = obj;
-      let foundPlotId: string | null = null;
-      while (curPlotObj) {
-        if (curPlotObj.userData?.insidePlotId) {
-          foundPlotId = curPlotObj.userData.insidePlotId as string;
-          break;
+      let curObj: THREE.Object3D | null = obj;
+      while (curObj) {
+        if (curObj.userData?.insidePlotId) {
+          this.insideKingdom3D?.handlePlotClick(curObj.userData.insidePlotId as string, true);
+          return;
         }
-        curPlotObj = curPlotObj.parent;
-      }
-      if (foundPlotId) {
-        this.insideKingdom3D?.handlePlotClick(foundPlotId);
+        curObj = curObj.parent;
       }
       return;
     }
@@ -4337,14 +5028,18 @@ export class WorldMap {
 
     if (foundEntity && !foundEntity.isDefeated) {
       this.selectedEntity = foundEntity;
-      this.selectionIndicator.visible = true;
-      this.selectionIndicator.position.set(
-        foundEntity.position[0],
-        foundEntity.position[1] + 0.18,
-        foundEntity.position[2]
-      );
-      const ringScale = foundEntity.radius * 0.95;
-      this.selectionIndicator.scale.set(ringScale, ringScale, ringScale);
+      if (this.shouldHideSelectionCircle(foundEntity)) {
+        this.selectionIndicator.visible = false;
+      } else {
+        this.selectionIndicator.visible = true;
+        this.selectionIndicator.position.set(
+          foundEntity.position[0],
+          foundEntity.position[1] + 0.18,
+          foundEntity.position[2]
+        );
+        const ringScale = foundEntity.radius * 0.95;
+        this.selectionIndicator.scale.set(ringScale, ringScale, ringScale);
+      }
 
       // If the player clicked on My Castle, enter 3D Inside Kingdom view!
       if (foundEntity.id === 'my-castle') {
@@ -4363,6 +5058,17 @@ export class WorldMap {
       this.onSelectEntity?.(null, null);
     }
   };
+
+  private shouldHideSelectionCircle(entity: WorldEntity): boolean {
+    if (entity.category === 'monster') return true;
+    if (entity.category === 'resource') {
+      const sub = (entity.subtype || entity.resourceType || '').toLowerCase();
+      if (sub === 'farm' || sub === 'food' || sub === 'wood' || sub === 'stone' || sub === 'gold') {
+        return true;
+      }
+    }
+    return false;
+  }
 
   // ============================================================
   // 5. TROOP DISPATCH & ACTION EXECUTION
@@ -4601,7 +5307,7 @@ export class WorldMap {
       badgeRef.badgeSprite = refreshedBadge;
     }
 
-    if (this.selectedEntity?.id === castleId) {
+    if (this.selectedEntity?.id === castleId && !this.shouldHideSelectionCircle(this.selectedEntity)) {
       this.selectionIndicator.position.set(newPos[0], newPos[1] + 0.18, newPos[2]);
     }
 
@@ -4633,6 +5339,7 @@ export class WorldMap {
     }
     this.externalMarchVisual = visual;
     if (!visual) {
+      this.hasExternalMarchTarget = false;
       if (this.armyState === 'IDLE') {
         this.armyGroup.visible = false;
         this.tacticalLine.visible = false;
@@ -4641,22 +5348,77 @@ export class WorldMap {
     }
 
     const t = Math.max(0, Math.min(1, visual.progress01));
-    const ax = THREE.MathUtils.lerp(visual.from[0], visual.to[0], t);
-    const az = THREE.MathUtils.lerp(visual.from[2], visual.to[2], t);
-    const ay = this.getGroundHeight(ax, az);
+    let ax = THREE.MathUtils.lerp(visual.from[0], visual.to[0], t);
+    let az = THREE.MathUtils.lerp(visual.from[2], visual.to[2], t);
+    let dirDx = visual.to[0] - visual.from[0];
+    let dirDz = visual.to[2] - visual.from[2];
 
-    this.armyGroup.position.set(ax, ay, az);
-    this.armyPos.set(ax, ay, az);
-    this.armyGroup.visible = this.currentSceneMode === 'world';
+    // Route outgoing/returning marches cleanly through My Castle's South Gatehouse & Oak Drawbridge
+    if (this.myCastleAnchor) {
+      const { x: cx, z: cz, scale: s } = this.myCastleAnchor;
+      const gateStartX = cx;
+      const gateStartZ = cz + 6.2 * s;
+      const bridgeExitX = cx;
+      const bridgeExitZ = cz + 15.6 * s;
 
-    const dx = visual.to[0] - visual.from[0];
-    const dz = visual.to[2] - visual.from[2];
-    if (Math.hypot(dx, dz) > 0.1) {
-      this.armyGroup.rotation.y = Math.atan2(dx, dz);
+      if (!visual.isReturning && Math.hypot(visual.from[0] - cx, visual.from[2] - cz) < 6.5) {
+        if (t <= 0.08) {
+          const localT = t / 0.08;
+          ax = THREE.MathUtils.lerp(gateStartX, bridgeExitX, localT);
+          az = THREE.MathUtils.lerp(gateStartZ, bridgeExitZ, localT);
+          dirDx = bridgeExitX - gateStartX;
+          dirDz = bridgeExitZ - gateStartZ;
+        } else {
+          const mainT = (t - 0.08) / 0.92;
+          ax = THREE.MathUtils.lerp(bridgeExitX, visual.to[0], mainT);
+          az = THREE.MathUtils.lerp(bridgeExitZ, visual.to[2], mainT);
+          dirDx = visual.to[0] - bridgeExitX;
+          dirDz = visual.to[2] - bridgeExitZ;
+        }
+      } else if (visual.isReturning && Math.hypot(visual.to[0] - cx, visual.to[2] - cz) < 6.5) {
+        if (t < 0.92) {
+          const mainT = t / 0.92;
+          ax = THREE.MathUtils.lerp(visual.from[0], bridgeExitX, mainT);
+          az = THREE.MathUtils.lerp(visual.from[2], bridgeExitZ, mainT);
+          dirDx = bridgeExitX - visual.from[0];
+          dirDz = bridgeExitZ - visual.from[2];
+        } else {
+          const localT = (t - 0.92) / 0.08;
+          ax = THREE.MathUtils.lerp(bridgeExitX, gateStartX, localT);
+          az = THREE.MathUtils.lerp(bridgeExitZ, gateStartZ, localT);
+          dirDx = gateStartX - bridgeExitX;
+          dirDz = gateStartZ - bridgeExitZ;
+        }
+      }
     }
 
+    let ay = this.getGroundHeight(ax, az);
+    if (this.myCastleAnchor) {
+      const { x: cx, y: cy, z: cz, scale: s } = this.myCastleAnchor;
+      const relZ = az - cz;
+      if (Math.abs(ax - cx) < 3.6 * s && relZ >= 4.5 * s && relZ <= 13.8 * s) {
+        const bridgeBlend = THREE.MathUtils.clamp(1 - (relZ - 11.2 * s) / (2.6 * s), 0, 1);
+        ay = THREE.MathUtils.lerp(ay, Math.max(ay, cy + 1.18 * s), bridgeBlend);
+      }
+    }
+
+    this.externalMarchTargetPos.set(ax, ay, az);
+    if (Math.hypot(dirDx, dirDz) > 0.1) {
+      this.externalMarchTargetYaw = Math.atan2(dirDx, dirDz);
+    }
+
+    const wasVisible = this.armyGroup.visible;
+    this.armyGroup.visible = this.currentSceneMode === 'world';
+
+    if (!this.hasExternalMarchTarget || !wasVisible || this.armyGroup.position.distanceToSquared(this.externalMarchTargetPos) > 900) {
+      this.armyGroup.position.copy(this.externalMarchTargetPos);
+      this.armyPos.copy(this.externalMarchTargetPos);
+      this.armyGroup.rotation.y = this.externalMarchTargetYaw;
+    }
+    this.hasExternalMarchTarget = true;
+
     this.tacticalLine.visible = this.currentSceneMode === 'world';
-    this._linePts[0].set(ax, ay + 0.35, az);
+    this._linePts[0].copy(this.armyGroup.position).setY(this.armyGroup.position.y + 0.35);
     this._linePts[1].set(visual.to[0], this.getGroundHeight(visual.to[0], visual.to[2]) + 0.35, visual.to[2]);
     this.tacticalLine.geometry.setFromPoints(this._linePts);
   }
@@ -5498,12 +6260,20 @@ export class WorldMap {
       }
 
       const nowMs = performance.now();
+      if (this.powerSaveMode && !this.isSoftwareGl) {
+        if (this.lastPowerSaveRenderMs > 0 && nowMs - this.lastPowerSaveRenderMs < 33) {
+          this.animFrameId = requestAnimationFrame(loop);
+          return;
+        }
+        this.lastPowerSaveRenderMs = nowMs;
+      }
+
       if (this.lastPerfTickMs > 0) {
         const frameGap = Math.min(120, Math.max(4, nowMs - this.lastPerfTickMs));
         this.perfEmaMs = this.perfEmaMs * 0.92 + frameGap * 0.08;
         if (this.perfCooldownFrames > 0) {
           this.perfCooldownFrames--;
-        } else if (!this.isSoftwareGl) {
+        } else if (!this.isSoftwareGl && !this.powerSaveMode) {
           if (this.qualityTier === 'high' && this.perfEmaMs > 26) {
             this.applyQualityTier('balanced');
             this.perfCooldownFrames = 120;
@@ -5526,16 +6296,22 @@ export class WorldMap {
 
       this.cameraController.update(delta);
 
-      // Dynamically scale fog density with zoom so Zoom Out 100 keeps the whole 3200x3200 green continent crisp
+      // Dynamically scale orthographic fog density with zoom so Zoom Out 100 keeps the whole 3200x3200 continent crisp
       if (this.scene.fog instanceof THREE.FogExp2) {
-        this.scene.fog.density = 0.00042 * Math.min(1.0, Math.max(0.06, (this.cameraController.zoom - 0.015) / 0.85));
+        this.scene.fog.density = 0.00012 * Math.min(1.0, Math.max(0.18, (this.cameraController.zoom - 0.015) / 0.85));
       }
 
       const isWorldVisible = this.currentSceneMode === 'world' && this.worldMapBuilt;
 
       // 0. Update Regional LOD Chunks, Waterfalls, Smooth Rivers & Mist (paused while inside Kingdom)
       if (isWorldVisible && this.terrainGenerator) {
-        this.terrainGenerator.updateTerrainOverflow(delta, elapsed, this.cameraController.camera);
+        this.terrainGenerator.updateTerrainOverflow(
+          delta,
+          elapsed,
+          this.cameraController.camera,
+          this.cameraController.target,
+          this.cameraController.getEffectiveViewDistance()
+        );
       }
 
       // 0b. Update Drifting Clouds & Soaring Himalayan Birds
@@ -5563,6 +6339,183 @@ export class WorldMap {
             if (ch[j].userData?.isEagleWingLeft) ch[j].rotation.z = flap;
             else if (ch[j].userData?.isEagleWingRight) ch[j].rotation.z = -flap;
           }
+        }
+
+        // My Castle Gate Patrols, 5-Unit Train Squad, Dust Puffs, Raising Portcullis & World Shrine Fireflies
+        let shouldLiftWorldGate = false;
+        const anchorX = this.myCastleAnchor ? this.myCastleAnchor.x : 0;
+        const anchorZ = this.myCastleAnchor ? this.myCastleAnchor.z : 0;
+        const anchorS = this.myCastleAnchor ? this.myCastleAnchor.scale : 1;
+        const gateWorldZ = anchorZ + 8.0 * anchorS;
+        const gateHalfX = 6.2 * anchorS;
+        const gateHalfZ = 10.5 * anchorS;
+
+        let emitGateDust = false;
+        this.myCastleDustTimer += delta;
+        if (this.myCastleDustTimer >= 0.18) {
+          this.myCastleDustTimer = 0;
+          emitGateDust = true;
+        }
+
+        for (let i = 0; i < this.worldGatePatrolGuards.length; i++) {
+          const g = this.worldGatePatrolGuards[i];
+          g.progress = (g.progress + delta * g.speed) % 1;
+          this.sampleCastleWaypoint(g.waypoints, g.progress, g.group);
+          const stride = Math.sin(elapsed * 8.8 + g.phase) * 0.48;
+          g.leftLeg.rotation.x = stride;
+          g.rightLeg.rotation.x = -stride;
+          g.leftArm.rotation.x = -stride * 0.65;
+          g.rightArm.rotation.x = stride * 0.65;
+          if (g.banner) {
+            g.banner.rotation.z = Math.sin(elapsed * 6.4 + g.phase) * 0.18;
+          }
+          if (
+            this.myCastleAnchor &&
+            Math.abs(g.group.position.x - anchorX) < gateHalfX &&
+            Math.abs(g.group.position.z - gateWorldZ) < gateHalfZ
+          ) {
+            shouldLiftWorldGate = true;
+          }
+          if (emitGateDust && i === 0) {
+            this.spawnWorldCastleDustPuff(g.group.position.x, g.group.position.y, g.group.position.z);
+          }
+        }
+
+        if (this.pendingWorldGateTrainDispatch && this.worldTrainSquad) {
+          this.pendingWorldGateTrainDispatch = false;
+          this.worldTrainSquad.active = true;
+          this.worldTrainSquad.progress = 0;
+          for (let i = 0; i < this.worldTrainSquad.soldiers.length; i++) {
+            this.worldTrainSquad.soldiers[i].group.visible = true;
+          }
+        }
+
+        if (this.worldTrainSquad && this.worldTrainSquad.active) {
+          this.worldTrainSquad.progress += delta * 0.135;
+          if (this.worldTrainSquad.progress >= 1) {
+            this.worldTrainSquad.active = false;
+            for (let i = 0; i < this.worldTrainSquad.soldiers.length; i++) {
+              this.worldTrainSquad.soldiers[i].group.visible = false;
+            }
+          } else {
+            if (this.worldTrainSquad.progress < 0.62) {
+              shouldLiftWorldGate = true;
+            }
+            for (let i = 0; i < this.worldTrainSquad.soldiers.length; i++) {
+              const sld = this.worldTrainSquad.soldiers[i];
+              this.sampleCastleWaypoint(this.worldTrainSquad.waypoints, this.worldTrainSquad.progress, sld.group);
+              sld.group.position.x += sld.offsetX;
+              sld.group.position.z += sld.offsetZ;
+              const stride = Math.sin(elapsed * 10.2 + sld.phase) * 0.55;
+              sld.leftLeg.rotation.x = stride;
+              sld.rightLeg.rotation.x = -stride;
+              sld.leftArm.rotation.x = -stride * 0.65;
+              sld.rightArm.rotation.x = stride * 0.65;
+              if (sld.banner) {
+                sld.banner.rotation.z = Math.sin(elapsed * 6.8 + sld.phase) * 0.22;
+              }
+              if (emitGateDust && (i === 0 || i === 3 || i === 4)) {
+                this.spawnWorldCastleDustPuff(sld.group.position.x, sld.group.position.y, sld.group.position.z);
+              }
+            }
+          }
+        }
+
+        if (
+          this.myCastleAnchor &&
+          this.armyGroup.visible &&
+          Math.abs(this.armyGroup.position.x - anchorX) < gateHalfX + 1.5 * anchorS &&
+          Math.abs(this.armyGroup.position.z - gateWorldZ) < gateHalfZ + 2.0 * anchorS
+        ) {
+          shouldLiftWorldGate = true;
+        }
+
+        if (this.myCastlePortcullisGroup && this.myCastleAnchor) {
+          this.myCastlePortcullisLift = THREE.MathUtils.damp(
+            this.myCastlePortcullisLift,
+            shouldLiftWorldGate ? 1 : 0,
+            shouldLiftWorldGate ? 7.5 : 4.2,
+            delta
+          );
+          this.myCastlePortcullisGroup.position.y = this.myCastlePortcullisLift * 2.8 * anchorS;
+        }
+
+        for (let i = 0; i < this.myCastleDustPool.length; i++) {
+          const p = this.myCastleDustPool[i];
+          if (!p.active) continue;
+          p.life += delta;
+          const t = p.life / p.maxLife;
+          if (t >= 1) {
+            p.active = false;
+            p.mesh.visible = false;
+            continue;
+          }
+          p.mesh.position.x += p.vx * delta;
+          p.mesh.position.y += p.vy * delta;
+          p.mesh.position.z += p.vz * delta;
+          p.mesh.scale.setScalar(p.baseScale + t * 1.45);
+          p.mat.opacity = Math.max(0, (1 - t) * 0.45);
+        }
+
+        if (this.myCastleAnchor && this.myCastleSmithySmokePool.length > 0) {
+          this.myCastleSmithySmokeTimer += delta;
+          if (this.myCastleSmithySmokeTimer >= 0.34) {
+            this.myCastleSmithySmokeTimer = 0;
+            for (let i = 0; i < this.myCastleSmithySmokePool.length; i++) {
+              const p = this.myCastleSmithySmokePool[i];
+              if (!p.active) {
+                const a = this.myCastleAnchor;
+                this.myCastleSmokeSeed++;
+                p.active = true;
+                p.life = 0;
+                p.maxLife = 2.5 + (this.myCastleSmokeSeed % 3) * 0.35;
+                p.vx = 0.32 + Math.sin(elapsed * 0.9 + this.myCastleSmokeSeed) * 0.15;
+                p.vy = 1.65 + (this.myCastleSmokeSeed % 3) * 0.22;
+                p.vz = -0.2 + Math.cos(elapsed * 0.8 + this.myCastleSmokeSeed) * 0.14;
+                p.baseScale = 0.68;
+                p.mesh.position.set(
+                  a.x - 5.4 * a.scale,
+                  a.y + 5.7 * a.scale,
+                  a.z + 2.4 * a.scale
+                );
+                p.mesh.scale.setScalar(p.baseScale);
+                p.mat.opacity = 0.5;
+                p.mesh.visible = true;
+                break;
+              }
+            }
+          }
+          for (let i = 0; i < this.myCastleSmithySmokePool.length; i++) {
+            const p = this.myCastleSmithySmokePool[i];
+            if (!p.active) continue;
+            p.life += delta;
+            const t = p.life / p.maxLife;
+            if (t >= 1) {
+              p.active = false;
+              p.mesh.visible = false;
+              continue;
+            }
+            p.mesh.position.x += p.vx * delta;
+            p.mesh.position.y += p.vy * delta;
+            p.mesh.position.z += p.vz * delta;
+            p.mesh.rotation.y += delta * 0.85;
+            p.mesh.scale.setScalar(p.baseScale + t * 1.55);
+            p.mat.opacity = Math.max(0, Math.sin(t * Math.PI) * 0.48);
+          }
+        }
+
+        if (this.worldFireflyPosAttr && this.worldFireflyMat) {
+          const arr = this.worldFireflyPosAttr.array as Float32Array;
+          const count = this.worldFireflyPhase.length;
+          for (let i = 0; i < count; i++) {
+            const ph = this.worldFireflyPhase[i];
+            const i3 = i * 3;
+            arr[i3] = this.worldFireflyBasePos[i3] + Math.sin(elapsed * 1.2 + ph) * 1.9;
+            arr[i3 + 1] = this.worldFireflyBasePos[i3 + 1] + Math.sin(elapsed * 1.7 + ph * 1.2) * 0.85;
+            arr[i3 + 2] = this.worldFireflyBasePos[i3 + 2] + Math.cos(elapsed * 1.05 + ph * 0.7) * 1.9;
+          }
+          this.worldFireflyPosAttr.needsUpdate = true;
+          this.worldFireflyMat.opacity = 0.58 + Math.sin(elapsed * 2.5) * 0.25;
         }
       }
 
@@ -5684,7 +6637,22 @@ export class WorldMap {
         g.obj.rotation.y += delta * 2.0;
       }
 
+      for (let i = 0; i < this.animResourceBuildings.length; i++) {
+        const rb = this.animResourceBuildings[i];
+        const b = Math.sin(elapsed * rb.speed + rb.phase) * rb.breathAmp;
+        rb.obj.scale.set(1 - b * 0.5, 1 + b, 1 - b * 0.5);
+        rb.obj.rotation.z = Math.sin(elapsed * (rb.speed * 0.78) + rb.phase) * rb.swayAmp;
+        rb.obj.rotation.x = Math.cos(elapsed * (rb.speed * 0.62) + rb.phase) * (rb.swayAmp * 0.75);
+      }
+
       // 3. Castles animations via flat caches
+      for (let i = 0; i < this.animCastleBodies.length; i++) {
+        const cb = this.animCastleBodies[i];
+        const b = Math.sin(elapsed * cb.speed + cb.phase) * cb.breathAmp;
+        cb.obj.scale.set(1 - b * 0.5, 1 + b, 1 - b * 0.5);
+        cb.obj.rotation.z = Math.sin(elapsed * (cb.speed * 0.76) + cb.phase) * cb.swayAmp;
+        cb.obj.rotation.x = Math.cos(elapsed * (cb.speed * 0.62) + cb.phase) * (cb.swayAmp * 0.72);
+      }
       for (let i = 0; i < this.animCastleDragonBanners.length; i++) {
         const b = this.animCastleDragonBanners[i];
         b.obj.rotation.y = Math.sin(elapsed * 3.2 + b.phase) * 0.22;
@@ -5758,6 +6726,32 @@ export class WorldMap {
       }
       for (let i = 0; i < this.animBuildingBlessingRings.length; i++) {
         this.animBuildingBlessingRings[i].rotation.z += delta * 0.45;
+      }
+      for (let i = 0; i < this.animBuildingBodies.length; i++) {
+        const bb = this.animBuildingBodies[i];
+        if (bb.breathAmp > 0) {
+          const b = Math.sin(elapsed * bb.speed + bb.phase) * bb.breathAmp;
+          const sXZ = bb.baseScale * (1 - b * 0.5);
+          const sY = bb.baseScale * (1 + b);
+          bb.obj.scale.set(sXZ, sY, sXZ);
+        } else {
+          bb.obj.scale.setScalar(bb.baseScale);
+        }
+        if (bb.swayAmp > 0) {
+          bb.obj.rotation.z = Math.sin(elapsed * (bb.speed * 0.76) + bb.phase) * bb.swayAmp;
+          bb.obj.rotation.x = Math.cos(elapsed * (bb.speed * 0.62) + bb.phase) * (bb.swayAmp * 0.72);
+        } else {
+          bb.obj.rotation.x = 0;
+          bb.obj.rotation.z = 0;
+        }
+      }
+      for (let i = 0; i < this.animCrownJewels.length; i++) {
+        const cj = this.animCrownJewels[i];
+        const hover = Math.sin(elapsed * 1.75) * 0.42;
+        const pulse = 1 + Math.sin(elapsed * 2.2) * 0.028;
+        cj.obj.position.y = cj.baseY + hover;
+        cj.obj.rotation.y += delta * 0.35;
+        cj.obj.scale.set(1 + (1 - pulse) * 0.4, pulse, 1 + (1 - pulse) * 0.4);
       }
       for (let i = 0; i < this.animBuildingWardOrbs.length; i++) {
         const orb = this.animBuildingWardOrbs[i];
@@ -5880,6 +6874,24 @@ export class WorldMap {
 
       // 4b. Army marching and interaction loop (App simulation visual OR legacy fallback)
       if (this.externalMarchVisual && this.armyGroup) {
+        if (this.hasExternalMarchTarget) {
+          this.armyGroup.position.x = THREE.MathUtils.damp(this.armyGroup.position.x, this.externalMarchTargetPos.x, 6.8, delta);
+          this.armyGroup.position.y = THREE.MathUtils.damp(this.armyGroup.position.y, this.externalMarchTargetPos.y, 8.0, delta);
+          this.armyGroup.position.z = THREE.MathUtils.damp(this.armyGroup.position.z, this.externalMarchTargetPos.z, 6.8, delta);
+          this.armyPos.copy(this.armyGroup.position);
+
+          // Shortest-angle smooth yaw damping
+          let yawDiff = this.externalMarchTargetYaw - this.armyGroup.rotation.y;
+          while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+          while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+          this.armyGroup.rotation.y += yawDiff * Math.min(1, delta * 9.0);
+
+          if (this.tacticalLine.visible) {
+            this._linePts[0].set(this.armyGroup.position.x, this.armyGroup.position.y + 0.35, this.armyGroup.position.z);
+            this.tacticalLine.geometry.setFromPoints(this._linePts);
+          }
+        }
+
         const curPos = this.armyGroup.position;
         if (!this.externalMarchVisual.inCombatOrGathering) {
           this.dustTimer += delta;
@@ -6324,7 +7336,7 @@ export class WorldMap {
         this.vanguard3DRig.controller.update(delta);
       }
 
-      if (this.sunLight.castShadow && this.qualityTier !== 'high' && !this.isSoftwareGl) {
+      if (!this.powerSaveMode && this.sunLight.castShadow && this.qualityTier !== 'high' && !this.isSoftwareGl) {
         this.shadowFrameSkip++;
         const interval = this.qualityTier === 'balanced' ? 2 : 4;
         if (this.forceShadowUpdate || this.shadowFrameSkip >= interval) {
@@ -6380,14 +7392,18 @@ export class WorldMap {
       const ent = obj.userData?.gameEntity as WorldEntity | undefined;
       if (ent && ent.id === entityId && !ent.isDefeated) {
         this.selectedEntity = ent;
-        this.selectionIndicator.visible = true;
-        this.selectionIndicator.position.set(
-          ent.position[0],
-          ent.position[1] + 0.18,
-          ent.position[2]
-        );
-        const ringScale = ent.radius * 0.95;
-        this.selectionIndicator.scale.set(ringScale, ringScale, ringScale);
+        if (this.shouldHideSelectionCircle(ent)) {
+          this.selectionIndicator.visible = false;
+        } else {
+          this.selectionIndicator.visible = true;
+          this.selectionIndicator.position.set(
+            ent.position[0],
+            ent.position[1] + 0.18,
+            ent.position[2]
+          );
+          const ringScale = ent.radius * 0.95;
+          this.selectionIndicator.scale.set(ringScale, ringScale, ringScale);
+        }
         this.cameraController.focusOn(ent.position[0], ent.position[2]);
         this.onSelectEntity?.(ent, null);
         return true;
@@ -6412,6 +7428,10 @@ export class WorldMap {
     this.setSceneMode('world');
   }
 
+  public resetNorth() {
+    this.cameraController.resetOrientationToNorth();
+  }
+
   public focusInsideKingdom() {
     this.setSceneMode('kingdom');
   }
@@ -6421,6 +7441,7 @@ export class WorldMap {
    */
   public setSceneMode(mode: 'world' | 'kingdom', snapImmediately = false) {
     this.currentSceneMode = mode;
+    this.cameraController.setInsideKingdomMode(mode === 'kingdom');
     if (mode === 'kingdom') {
       this.buildingsGroup.visible = false;
       this.castlesGroup.visible = false;
@@ -6447,6 +7468,7 @@ export class WorldMap {
       this.cameraController.focusInsideKingdom(snapImmediately);
       this.onInsideKingdomStateChange?.(inside3D.getState());
     } else {
+      this.cameraController.setInsideKingdomMode(false);
       if (this.insideKingdom3D) {
         this.insideKingdom3D.rootGroup.visible = false;
       }
@@ -6470,33 +7492,13 @@ export class WorldMap {
       this.castlesGroup.visible = true;
       this.strategicLinesGroup.visible = true;
       this.atmosphereGroup.visible = true;
-      this.monstersGroup.visible = !this.isStrategicFilterActive;
-      this.resourcesGroup.visible = !this.isStrategicFilterActive;
+      this.monstersGroup.visible = true;
+      this.resourcesGroup.visible = true;
       this.armyGroup.visible = this.armyState !== 'IDLE';
       this.alliedRallyGroup.visible = true;
 
       this.cameraController.setPickables(this.pickableObjects);
       this.cameraController.resetToHome();
-    }
-  }
-
-  /**
-   * Toggle 3D World Map Filter to display ONLY:
-   * - The Congress (center [1600, 1600])
-   * - 4 Inner Sanctum Shrines (Shrine A1–A4)
-   * - 12 Mid-Ring Shrines (Shrine B1–B12)
-   * - 20 Frontier Shrines (Shrine C1–C20)
-   * - 10 Alliance Member Castles
-   * - User's "My Castle"
-   */
-  public setStrategicFilterMode(onlyStrategic: boolean) {
-    this.isStrategicFilterActive = onlyStrategic;
-    if (this.currentSceneMode === 'world') {
-      this.monstersGroup.visible = !onlyStrategic;
-      this.resourcesGroup.visible = !onlyStrategic;
-      this.buildingsGroup.visible = true;
-      this.castlesGroup.visible = true;
-      this.strategicLinesGroup.visible = true;
     }
   }
 
@@ -6545,8 +7547,33 @@ export class WorldMap {
     return this.ensureInsideKingdom3D().constructBuilding(category, preferredPlotId);
   }
 
+  public demolishInsideOuterPlot(plotId: string): boolean {
+    return this.ensureInsideKingdom3D().demolishOuterPlot(plotId);
+  }
+
   public upgradeInsideImperialKeep(): boolean {
     return this.ensureInsideKingdom3D().upgradeImperialKeep();
+  }
+
+  public dispatchTrainedTroopsFromGate(slotIndex: number, count: number): void {
+    this.insideKingdom3D?.dispatchTrainedTroops(slotIndex, count);
+    this.pendingWorldGateTrainDispatch = true;
+    if (this.currentSceneMode === 'world' && this.worldTrainSquad) {
+      this.pendingWorldGateTrainDispatch = false;
+      this.worldTrainSquad.active = true;
+      this.worldTrainSquad.progress = 0;
+      for (let i = 0; i < this.worldTrainSquad.soldiers.length; i++) {
+        this.worldTrainSquad.soldiers[i].group.visible = true;
+      }
+    }
+  }
+
+  public syncInsideConstructionPlots(activePlotId: string | null, queuedPlotIds: string[]): void {
+    if (this.insideKingdom3D) {
+      this.insideKingdom3D.syncConstructionPlots(activePlotId, queuedPlotIds);
+    } else {
+      this.pendingConstructionPlots = { activePlotId, queuedPlotIds };
+    }
   }
 
   public zoomOutTo100() {
@@ -6600,158 +7627,6 @@ export class WorldMap {
     };
   }
 
-  private ensureDebugCollisionMaterials() {
-    if (this.debugCollisionMats) return this.debugCollisionMats;
-    this.debugCollisionMats = {
-      building: new THREE.LineBasicMaterial({
-        color: 0xfacc15, // Gold/Amber for Buildings (Congress, Shrines, Castles)
-        transparent: true,
-        opacity: 0.92,
-        depthWrite: false,
-      }),
-      monster: new THREE.LineBasicMaterial({
-        color: 0xf43f5e, // Crimson/Red for Monsters
-        transparent: true,
-        opacity: 0.92,
-        depthWrite: false,
-      }),
-      resource: new THREE.LineBasicMaterial({
-        color: 0x22c55e, // Emerald/Green for Resource Nodes
-        transparent: true,
-        opacity: 0.92,
-        depthWrite: false,
-      }),
-    };
-    return this.debugCollisionMats;
-  }
-
-  private getDebugCollisionBoxGeometry(width: number, height: number, depth: number): THREE.EdgesGeometry {
-    const key = `${width.toFixed(2)}x${height.toFixed(2)}x${depth.toFixed(2)}`;
-    const existing = this.debugCollisionGeos.get(key);
-    if (existing) return existing;
-    const boxGeo = new THREE.BoxGeometry(width, height, depth);
-    const edges = new THREE.EdgesGeometry(boxGeo);
-    boxGeo.dispose();
-    this.debugCollisionGeos.set(key, edges);
-    return edges;
-  }
-
-  private attachDebugCollisionBox(
-    entity: WorldEntity,
-    group: THREE.Group,
-    layer: 'building' | 'monster' | 'resource'
-  ) {
-    const mats = this.ensureDebugCollisionMaterials();
-    const width = Math.max(2, Number((entity.radius * 2).toFixed(2)));
-    const depth = width;
-    const height =
-      layer === 'building'
-        ? entity.type === 'congress'
-          ? 26
-          : 20
-        : layer === 'monster'
-          ? entity.subtype === 'boss' || (entity.level ?? 1) >= 10
-            ? 14
-            : 10
-          : 9;
-
-    const geo = this.getDebugCollisionBoxGeometry(width, height, depth);
-    const wireframe = new THREE.LineSegments(geo, mats[layer]);
-    wireframe.position.set(0, height * 0.5, 0);
-    wireframe.renderOrder = 25;
-    wireframe.visible =
-      this.isDebugCollisionBoxesVisible && this.debugCollisionLayerVisibility[layer];
-    wireframe.userData = {
-      isDebugCollisionBox: true,
-      debugLayer: layer,
-      entityId: entity.id,
-    };
-    group.add(wireframe);
-
-    this.debugCollisionBoxes.push({
-      entityId: entity.id,
-      layer,
-      box: wireframe,
-    });
-  }
-
-  public rebuildDebugCollisionBoxes() {
-    for (const entry of this.debugCollisionBoxes) {
-      entry.box.parent?.remove(entry.box);
-    }
-    this.debugCollisionBoxes = [];
-
-    this.buildingMeshesMap.forEach((group, entityId) => {
-      const entity = this.entitiesMap.get(entityId);
-      if (entity) this.attachDebugCollisionBox(entity, group, 'building');
-    });
-
-    this.monsterMeshesMap.forEach((group, entityId) => {
-      const entity = this.entitiesMap.get(entityId);
-      if (entity) this.attachDebugCollisionBox(entity, group, 'monster');
-    });
-
-    this.resourceMeshesMap.forEach((group, entityId) => {
-      const entity = this.entitiesMap.get(entityId);
-      if (entity) this.attachDebugCollisionBox(entity, group, 'resource');
-    });
-  }
-
-  private syncDebugCollisionBoxVisibility() {
-    for (const entry of this.debugCollisionBoxes) {
-      entry.box.visible =
-        this.isDebugCollisionBoxesVisible && this.debugCollisionLayerVisibility[entry.layer];
-    }
-  }
-
-  public setDebugCollisionBoxes(enabled: boolean): boolean {
-    this.isDebugCollisionBoxesVisible = enabled;
-    if (enabled && this.debugCollisionBoxes.length === 0) {
-      this.rebuildDebugCollisionBoxes();
-    } else {
-      this.syncDebugCollisionBoxVisibility();
-    }
-    return this.isDebugCollisionBoxesVisible;
-  }
-
-  public toggleDebugCollisionBoxes(): boolean {
-    return this.setDebugCollisionBoxes(!this.isDebugCollisionBoxesVisible);
-  }
-
-  public setDebugCollisionLayerVisible(
-    layer: 'building' | 'monster' | 'resource',
-    enabled: boolean
-  ) {
-    this.debugCollisionLayerVisibility[layer] = enabled;
-    this.syncDebugCollisionBoxVisibility();
-  }
-
-  public getDebugCollisionState() {
-    let building = 0;
-    let monster = 0;
-    let resource = 0;
-    for (const entry of this.debugCollisionBoxes) {
-      if (entry.layer === 'building') building++;
-      else if (entry.layer === 'monster') monster++;
-      else if (entry.layer === 'resource') resource++;
-    }
-    return {
-      visible: this.isDebugCollisionBoxesVisible,
-      layers: { ...this.debugCollisionLayerVisibility },
-      counts: {
-        building,
-        monster,
-        resource,
-        total: this.debugCollisionBoxes.length,
-      },
-      colors: {
-        building: '#facc15',
-        monster: '#f43f5e',
-        resource: '#22c55e',
-      },
-    };
-  }
-
   public dispose() {
     this.isDisposed = true;
     this.isBuildingWorldNow = false;
@@ -6773,16 +7648,6 @@ export class WorldMap {
     this.shaderBarrierMap.clear();
     this.vfxManager?.dispose();
     this.environmentManager?.dispose();
-
-    this.debugCollisionGeos.forEach((geo) => geo.dispose());
-    this.debugCollisionGeos.clear();
-    if (this.debugCollisionMats) {
-      this.debugCollisionMats.building.dispose();
-      this.debugCollisionMats.monster.dispose();
-      this.debugCollisionMats.resource.dispose();
-      this.debugCollisionMats = null;
-    }
-    this.debugCollisionBoxes = [];
 
     const domEl = this.renderer?.domElement;
     if (domEl) {

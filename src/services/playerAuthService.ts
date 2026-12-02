@@ -843,6 +843,22 @@ export async function signOutPlayerSession(): Promise<void> {
   await signOut(auth);
 }
 
+function stripUndefinedDeep(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => (item === undefined ? null : stripUndefinedDeep(item)));
+  }
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== undefined) {
+        out[k] = stripUndefinedDeep(v);
+      }
+    }
+    return out;
+  }
+  return value;
+}
+
 /**
  * Persist and restore Kingdom progression independently under users/{uid}/kingdom/progress
  */
@@ -853,12 +869,13 @@ export async function saveKingdomProgressToCloud(
 ): Promise<void> {
   if (!auth.currentUser || auth.currentUser.uid !== uid) return;
   const path = `users/${uid}/kingdom/progress`;
+  const sanitizedState = stripUndefinedDeep(statePayload) as Record<string, unknown>;
   try {
     await setDoc(doc(db, 'users', uid, 'kingdom', 'progress'), {
       uid,
       commanderXp: Math.max(0, Math.round(commanderXp)),
       snapshotVersion: 1,
-      state: statePayload,
+      state: sanitizedState,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {

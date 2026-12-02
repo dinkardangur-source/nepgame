@@ -21,7 +21,6 @@ export interface QuestBoardItem {
     | 'enter_kingdom'
     | 'open_worldmap'
     | 'relocate'
-    | 'filter_3d'
     | 'open_barracks'
     | 'open_research'
     | 'open_shrines'
@@ -42,7 +41,6 @@ interface QuestBoardModalProps {
   hasCongress: boolean;
   battleReportsCount: number;
   activeMarchesCount: number;
-  isStrategicFilterActive: boolean;
   infantryGear?: InfantryGearState;
   onGrantReward?: (
     type: 'wood' | 'stone' | 'iron' | 'food' | 'crystal' | 'gold' | 'gems',
@@ -68,7 +66,6 @@ export const QuestBoardModal: React.FC<QuestBoardModalProps> = ({
   hasCongress,
   battleReportsCount,
   activeMarchesCount,
-  isStrategicFilterActive,
   infantryGear,
   onGrantReward,
   onShowToast,
@@ -156,8 +153,8 @@ export const QuestBoardModal: React.FC<QuestBoardModalProps> = ({
         id: 'dq-shrine-filter',
         category: 'daily',
         title: 'Survey 3D Crystal Shrine Network',
-        desc: 'Activate the Strategic 3D Map Filter or dispatch a scout column onto the continent.',
-        progress: isStrategicFilterActive || activeMarchesCount > 0 ? 1 : 0,
+        desc: 'Open the Strategic World Map or dispatch a scout column onto the continent.',
+        progress: shrinesHeldCount > 0 || activeMarchesCount > 0 ? 1 : 0,
         target: 1,
         activityPoints: 20,
         rewards: [
@@ -165,7 +162,7 @@ export const QuestBoardModal: React.FC<QuestBoardModalProps> = ({
           { type: 'gems', amount: 25 },
           { type: 'gold', amount: 1200 },
         ],
-        goAction: 'filter_3d',
+        goAction: 'open_worldmap',
         claimed: Boolean(claimedQuestIds['dq-shrine-filter']),
       },
       {
@@ -374,7 +371,6 @@ export const QuestBoardModal: React.FC<QuestBoardModalProps> = ({
     totalInfantry,
     resources.wood,
     standingPower,
-    isStrategicFilterActive,
     activeMarchesCount,
     battleReportsCount,
     shrinesHeldCount,
