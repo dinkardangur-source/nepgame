@@ -1,11 +1,11 @@
 {
   "appName": "Empire of the Rising Towers",
   "packageId": "com.himalayanrealms.strategy",
-  "versionName": "1.0.8",
-  "versionCode": 105,
+  "versionName": "1.0.9",
+  "versionCode": 106,
   "apkFile": "Empire-of-the-Rising-Towers.apk",
-  "versionedApkFile": "Empire-of-the-Rising-Towers-v1.0.8-b105.apk",
-  "apkSizeBytes": 43755738,
+  "versionedApkFile": "Empire-of-the-Rising-Towers-v1.0.9-b106.apk",
+  "apkSizeBytes": 75772958,
   "aabFile": "Empire-of-the-Rising-Towers.aab",
-  "updatedAt": "2026-12-02T05:35:59.953Z"
+  "updatedAt": "2026-12-08T07:34:10.444Z"
 }
