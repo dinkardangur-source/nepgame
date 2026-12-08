@@ -43,12 +43,20 @@ import { Hud3DPedestalDock, Hud3DSnapshotBadge } from './Hud3DPedestalDock';
 import { QuestBoardModal, QuestBoardCategory, QuestBoardItem } from './QuestBoardModal';
 import { AllianceHeadquartersModal, AllianceHqTab } from './AllianceHeadquartersModal';
 import { CommanderProfileModal } from './CommanderProfileModal';
+import {
+  ASSET_3D_SLOT_MAP,
+  Asset3DCategory,
+  Asset3DStatusMap,
+  Custom3DModelSlotId,
+  HYPER3D_RODIN_CASTLE_WORKSPACE_URL,
+} from '../services/customCastleModelStore';
 import { Profile3DBadge } from './Profile3DEmblems';
 import { getHeroPortraitUrl } from '../game/HeroPortraits';
 import { SimCountdownText } from '../game/simClockStore';
 import { AndroidApkModal } from './AndroidApkModal';
 import { OfflineReconnectBanner, SyncStatusButton } from './SyncStatusIndicator';
 import type { BatteryPowerStatus } from '../hooks/useBatteryPowerSave';
+import { AudioSettingsState, soundEngine } from '../game/SoundEngine';
 
 interface MapNavigationUIProps {
   cameraInfo: {
@@ -122,6 +130,48 @@ interface MapNavigationUIProps {
   powerSaveMode?: boolean;
   onTogglePowerSave?: (enabled?: boolean) => void;
   batteryStatus?: BatteryPowerStatus;
+  myCastleModelStatus?: { source: 'custom' | 'local' | 'procedural'; fileName?: string };
+  onUploadMyCastleGlb?: (file: File) => Promise<void>;
+  onImportMyCastleGlbUrl?: (url: string) => Promise<void>;
+  onResetMyCastleGlb?: () => Promise<void>;
+  cavalryModelStatus?: { source: 'custom' | 'local' | 'procedural'; fileName?: string };
+  onUploadCavalryGlb?: (file: File) => Promise<void>;
+  onImportCavalryGlbUrl?: (url: string) => Promise<void>;
+  onResetCavalryGlb?: () => Promise<void>;
+  asset3DStatusMap?: Asset3DStatusMap;
+  onUploadAsset3DGlb?: (slotId: Custom3DModelSlotId, file: File) => Promise<void>;
+  onImportAsset3DGlbUrl?: (slotId: Custom3DModelSlotId, url: string) => Promise<void>;
+  onResetAsset3DGlb?: (slotId: Custom3DModelSlotId) => Promise<void>;
+  onOpenAssetStudio?: (category?: Asset3DCategory | 'all', slotId?: Custom3DModelSlotId | null) => void;
+}
+
+function resolveWorldEntityAssetSlot(entity: WorldEntity | null): Custom3DModelSlotId | null {
+  if (!entity) return null;
+  if (entity.type === 'congress') return 'congress';
+  if (entity.type === 'shrine_a') return 'shrine_a';
+  if (entity.type === 'shrine_b') return 'shrine_b';
+  if (entity.type === 'shrine_c') return 'shrine_c';
+  if (entity.category === 'resource') {
+    const r = (entity.resourceType || entity.subtype || '').toLowerCase();
+    if (r === 'food' || r === 'farm') return 'res_food';
+    if (r === 'gold') return 'res_gold';
+    if (r === 'stone' || r === 'quarry') return 'res_stone';
+    if (r === 'wood' || r === 'lumber') return 'res_wood';
+    if (r === 'iron') return 'res_iron';
+    if (r === 'crystal') return 'res_crystal';
+  }
+  if (entity.category === 'monster') {
+    const m = (entity.subtype || '').toLowerCase();
+    if (m === 'rabbit') return 'monster_rabbit';
+    if (m === 'wolf') return 'monster_wolf';
+    if (m === 'bear') return 'monster_bear';
+    if (m === 'goblin') return 'monster_goblin';
+    if (m === 'skeleton') return 'monster_skeleton';
+    if (m === 'orc') return 'monster_orc';
+    if (m === 'death_knight') return 'monster_death_knight';
+    if (m === 'boss' || m === 'drago') return 'monster_boss';
+  }
+  return null;
 }
 
 interface BookmarkPin {
@@ -219,10 +269,44 @@ export const MapNavigationUI: React.FC<MapNavigationUIProps> = ({
   powerSaveMode = false,
   onTogglePowerSave,
   batteryStatus,
+  myCastleModelStatus,
+  onUploadMyCastleGlb,
+  onImportMyCastleGlbUrl,
+  onResetMyCastleGlb,
+  cavalryModelStatus,
+  onUploadCavalryGlb,
+  onImportCavalryGlbUrl,
+  onResetCavalryGlb,
+  asset3DStatusMap,
+  onUploadAsset3DGlb,
+  onImportAsset3DGlbUrl: _onImportAsset3DGlbUrl,
+  onResetAsset3DGlb,
+  onOpenAssetStudio,
 }) => {
   const minimapCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const isMinimapDraggingRef = useRef<boolean>(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [audioSettings, setAudioSettings] = useState<AudioSettingsState>(() => soundEngine.getSettings());
+  const mainlandCastleGlbInputRef = useRef<HTMLInputElement | null>(null);
+  const [castleGlbUrlDraft, setCastleGlbUrlDraft] = useState('');
+  const [castleGlbBusy, setCastleGlbBusy] = useState(false);
+  const [castleGlbError, setCastleGlbError] = useState<string | null>(null);
+  const cavalryUnitGlbInputRef = useRef<HTMLInputElement | null>(null);
+  const [cavalryGlbBusy, setCavalryGlbBusy] = useState(false);
+  const [cavalryGlbError, setCavalryGlbError] = useState<string | null>(null);
+  const entitySlotGlbInputRef = useRef<HTMLInputElement | null>(null);
+  const [entitySlotGlbBusy, setEntitySlotGlbBusy] = useState(false);
+  const [entitySlotGlbError, setEntitySlotGlbError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setCastleGlbError(null);
+    setCavalryGlbError(null);
+    setEntitySlotGlbError(null);
+  }, [selectedEntity?.id]);
+
+  useEffect(() => {
+    return soundEngine.subscribe(setAudioSettings);
+  }, []);
 
   // Android / PWA Install & Offline Status
   const { isInstallable, isInstalled, isIOS, isAndroid, install: installPWA } = usePWAInstall();
@@ -726,6 +810,20 @@ export const MapNavigationUI: React.FC<MapNavigationUIProps> = ({
       `Shared "${target.name}" [X:${rx}, Y:${ry}] to ${channel === 'world' ? 'World' : 'Alliance'} Chat`
     );
   };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      setIsSettingsOpen(false);
+      setIsBookmarksOpen(false);
+      setIsProfileOpen(false);
+      setIsAllianceOpen(false);
+      setIsInventoryOpen(false);
+      onCloseSelection();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onCloseSelection]);
 
   const totalInventoryCount = useMemo(
     () => inventoryItems.reduce((sum, item) => sum + item.count, 0),
@@ -1506,7 +1604,7 @@ export const MapNavigationUI: React.FC<MapNavigationUIProps> = ({
   const latestChatMessage =
     channelChatMessages[channelChatMessages.length - 1] || chatMessages[chatMessages.length - 1];
   const activeMinZoom = cameraInfo.minZoom ?? (viewMode === 'kingdom' ? 0.24 : 0.135);
-  const activeMaxZoom = cameraInfo.maxZoom ?? (viewMode === 'kingdom' ? 3.2 : 0.27);
+  const activeMaxZoom = cameraInfo.maxZoom ?? (viewMode === 'kingdom' ? 3.2 : 4.0);
   const zoomOutScore = Math.min(
     100,
     Math.max(
@@ -2099,7 +2197,9 @@ export const MapNavigationUI: React.FC<MapNavigationUIProps> = ({
                   ? 'Marching'
                   : activeTooltipMarch.status === 'gathering'
                     ? 'Gathering'
-                    : 'Returning';
+                    : activeTooltipMarch.status === 'attacking'
+                      ? 'Attacking (10s Clash)'
+                      : 'Returning';
               const kindTitle =
                 activeTooltipMarch.kind === 'gather'
                   ? 'Gather March'
@@ -2698,7 +2798,59 @@ export const MapNavigationUI: React.FC<MapNavigationUIProps> = ({
           <button
             type="button"
             onClick={(e) => {
+              triggerTouchVfx(e, 'mute-audio');
+              const nowMuted = soundEngine.toggleMute();
+              if (!nowMuted) {
+                soundEngine.playUiClick();
+              }
+              onShowToast?.(nowMuted ? '🔇 Battlefield audio muted' : '🔊 Battlefield music & SFX active');
+            }}
+            className={`hud-pressable${springPopKey === 'mute-audio' ? ' hud-spring-pop' : ''}`}
+            style={{
+              minWidth: '40px',
+              height: '32px',
+              padding: '4px 8px',
+              borderRadius: '7px',
+              background: audioSettings.muted
+                ? 'linear-gradient(180deg, #3f1d28, #1f1118)'
+                : 'linear-gradient(180deg, #1e293b, #0f172a)',
+              borderTop: `1px solid ${audioSettings.muted ? 'rgba(248, 113, 113, 0.55)' : 'rgba(218, 165, 32, 0.5)'}`,
+              borderLeft: `1px solid ${audioSettings.muted ? 'rgba(248, 113, 113, 0.55)' : 'rgba(218, 165, 32, 0.5)'}`,
+              borderRight: `1px solid ${audioSettings.muted ? 'rgba(248, 113, 113, 0.55)' : 'rgba(218, 165, 32, 0.5)'}`,
+              borderBottom: `3px solid ${audioSettings.muted ? '#7f1d1d' : '#78350f'}`,
+              boxShadow: '0 3px 8px rgba(0,0,0,0.5)',
+              color: audioSettings.muted ? '#fca5a5' : '#fef08a',
+              font: "700 11px 'Barlow Condensed'",
+              cursor: 'pointer',
+              display: 'grid',
+              placeItems: 'center',
+              whiteSpace: 'nowrap',
+              touchAction: 'manipulation',
+            }}
+            aria-pressed={audioSettings.muted}
+            aria-label={audioSettings.muted ? 'Unmute game audio' : 'Mute game audio'}
+            title={audioSettings.muted ? 'Audio Muted — Click to Unmute' : 'Audio Active — Click to Mute'}
+          >
+            {audioSettings.muted ? (
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="rgba(248,113,113,0.2)" />
+                <line x1="22" y1="9" x2="16" y2="15" />
+                <line x1="16" y1="9" x2="22" y2="15" />
+              </svg>
+            ) : (
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="rgba(250,204,21,0.22)" />
+                <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+                <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+              </svg>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={(e) => {
               triggerTouchVfx(e, 'settings');
+              soundEngine.playUiClick();
               setIsSettingsOpen(true);
             }}
             className={`hud-pressable${springPopKey === 'settings' ? ' hud-spring-pop' : ''}`}
@@ -3052,6 +3204,10 @@ export const MapNavigationUI: React.FC<MapNavigationUIProps> = ({
             type="button"
             className="hud-bottom-center-compass"
             onClick={() => {
+              if (isAtCastle && onSelectWorldTarget) {
+                onSelectWorldTarget('my-castle', castleX, castleZ);
+                return;
+              }
               onPanTo(castleX, castleZ);
               onShowToast?.(
                 `🧭 Located ${ownerName}'s Castle [${Math.round(castleX)}, ${Math.round(castleZ)}]`
@@ -3263,6 +3419,7 @@ export const MapNavigationUI: React.FC<MapNavigationUIProps> = ({
       {/* 5B. RIGHT-SIDE NEPALESE BATTALION COMMANDER POPUP            */}
       {/* ============================================================ */}
       {viewMode === 'world' && selectedEntity && (() => {
+        const isMyCastle = selectedEntity.type === 'my_castle';
         const isMonster = selectedEntity.category === 'monster';
         const isResource = selectedEntity.category === 'resource';
         const isEnemyCastle = selectedEntity.type === 'enemy_castle';
@@ -3654,6 +3811,249 @@ export const MapNavigationUI: React.FC<MapNavigationUIProps> = ({
               );
             })()}
 
+            {selectedEntity.category === 'unit' && (
+              <div
+                style={{
+                  fontSize: '10.5px',
+                  color: '#e2e8f0',
+                  background: 'rgba(15, 118, 110, 0.16)',
+                  border: '1px solid rgba(52, 211, 153, 0.35)',
+                  padding: '7px 8px',
+                  borderRadius: '6px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '6px',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span style={{ fontWeight: 700, color: '#a7f3d0' }}>
+                    Mounted Gate Cavalry · Lance, Shield &amp; Khukuri
+                  </span>
+                  <span style={{ fontSize: '9.5px', color: '#fde047', fontWeight: 700 }}>
+                    PWR {(selectedEntity.power || 0).toLocaleString()}
+                  </span>
+                </div>
+                <div style={{ fontSize: '9.5px', color: '#cbd5e1' }}>
+                  {selectedEntity.description}
+                </div>
+                {(onUploadCavalryGlb || onResetCavalryGlb) && (
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '5px',
+                      paddingTop: '6px',
+                      borderTop: '1px solid rgba(52, 211, 153, 0.22)',
+                    }}
+                  >
+                    <div style={{ fontSize: '9.5px', color: '#94a3b8' }}>
+                      3D Model:{' '}
+                      <strong style={{ color: '#a7f3d0' }}>
+                        {cavalryModelStatus?.source === 'custom'
+                          ? `Uploaded (${cavalryModelStatus.fileName || 'custom.glb'})`
+                          : cavalryModelStatus?.source === 'local'
+                            ? 'public/assets/models/cavalry_guard.glb'
+                            : 'Default Procedural Cavalry'}
+                      </strong>
+                    </div>
+                    <input
+                      ref={cavalryUnitGlbInputRef}
+                      type="file"
+                      accept=".glb,.gltf"
+                      style={{ display: 'none' }}
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (!file || !onUploadCavalryGlb) return;
+                        setCavalryGlbError(null);
+                        setCavalryGlbBusy(true);
+                        try {
+                          await onUploadCavalryGlb(file);
+                        } catch (err) {
+                          setCavalryGlbError(err instanceof Error ? err.message : 'Failed to load cavalry GLB.');
+                        } finally {
+                          setCavalryGlbBusy(false);
+                        }
+                      }}
+                    />
+                    <div style={{ display: 'flex', gap: '5px' }}>
+                      {onUploadCavalryGlb && (
+                        <button
+                          type="button"
+                          disabled={cavalryGlbBusy}
+                          onClick={() => cavalryUnitGlbInputRef.current?.click()}
+                          style={{
+                            flex: 1,
+                            minHeight: '30px',
+                            borderRadius: '6px',
+                            background: 'linear-gradient(180deg, #059669, #065f46)',
+                            border: '1px solid #34d399',
+                            color: '#ecfdf5',
+                            font: "800 11px 'Barlow Condensed'",
+                            cursor: cavalryGlbBusy ? 'wait' : 'pointer',
+                          }}
+                        >
+                          {cavalryGlbBusy ? 'LOADING...' : 'REPLACE CAVALRY .GLB'}
+                        </button>
+                      )}
+                      {cavalryModelStatus?.source === 'custom' && onResetCavalryGlb && (
+                        <button
+                          type="button"
+                          disabled={cavalryGlbBusy}
+                          onClick={async () => {
+                            setCavalryGlbError(null);
+                            setCavalryGlbBusy(true);
+                            try {
+                              await onResetCavalryGlb();
+                            } finally {
+                              setCavalryGlbBusy(false);
+                            }
+                          }}
+                          style={{
+                            minHeight: '30px',
+                            padding: '0 9px',
+                            borderRadius: '6px',
+                            background: '#334155',
+                            border: '1px solid #64748b',
+                            color: '#f8fafc',
+                            font: "800 10.5px 'Barlow Condensed'",
+                            cursor: cavalryGlbBusy ? 'wait' : 'pointer',
+                          }}
+                        >
+                          RESET
+                        </button>
+                      )}
+                    </div>
+                    {cavalryGlbError && (
+                      <div style={{ fontSize: '9.5px', color: '#fca5a5' }}>{cavalryGlbError}</div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {(() => {
+              const slotId = resolveWorldEntityAssetSlot(selectedEntity);
+              if (!slotId || (!onUploadAsset3DGlb && !onResetAsset3DGlb && !onOpenAssetStudio)) {
+                return null;
+              }
+              const slotMeta = ASSET_3D_SLOT_MAP[slotId];
+              const slotStatus = asset3DStatusMap?.[slotId];
+              const isCustom = slotStatus?.source === 'custom';
+              return (
+                <div
+                  style={{
+                    fontSize: '10px',
+                    color: '#e2e8f0',
+                    background: 'rgba(15, 23, 42, 0.88)',
+                    border: '1px solid rgba(56, 189, 248, 0.28)',
+                    padding: '6px 8px',
+                    borderRadius: '6px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '5px',
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
+                    <span style={{ color: '#94a3b8' }}>
+                      3D Asset:{' '}
+                      <strong style={{ color: isCustom ? '#86efac' : '#bae6fd' }}>
+                        {isCustom ? `Custom (${slotStatus?.fileName || 'uploaded.glb'})` : `Default · ${slotMeta.label}`}
+                      </strong>
+                    </span>
+                    {onOpenAssetStudio && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenAssetStudio(slotMeta.category, slotId)}
+                        style={{
+                          background: 'none',
+                          border: 'none',
+                          color: '#fde047',
+                          font: "700 10.5px 'Barlow Condensed'",
+                          cursor: 'pointer',
+                          textDecoration: 'underline',
+                          padding: 0,
+                        }}
+                      >
+                        3D Studio
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    ref={entitySlotGlbInputRef}
+                    type="file"
+                    accept=".glb,.gltf"
+                    style={{ display: 'none' }}
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!file || !onUploadAsset3DGlb) return;
+                      setEntitySlotGlbError(null);
+                      setEntitySlotGlbBusy(true);
+                      try {
+                        await onUploadAsset3DGlb(slotId, file);
+                      } catch (err) {
+                        setEntitySlotGlbError(err instanceof Error ? err.message : 'Failed to load 3D .GLB.');
+                      } finally {
+                        setEntitySlotGlbBusy(false);
+                      }
+                    }}
+                  />
+                  <div style={{ display: 'flex', gap: '5px' }}>
+                    {onUploadAsset3DGlb && (
+                      <button
+                        type="button"
+                        disabled={entitySlotGlbBusy}
+                        onClick={() => entitySlotGlbInputRef.current?.click()}
+                        style={{
+                          flex: 1,
+                          minHeight: '30px',
+                          borderRadius: '6px',
+                          background: 'linear-gradient(180deg, #059669, #065f46)',
+                          border: '1px solid #34d399',
+                          color: '#ecfdf5',
+                          font: "800 10.5px 'Barlow Condensed'",
+                          cursor: entitySlotGlbBusy ? 'wait' : 'pointer',
+                        }}
+                      >
+                        {entitySlotGlbBusy ? 'LOADING...' : 'UPLOAD .GLB'}
+                      </button>
+                    )}
+                    {isCustom && onResetAsset3DGlb && (
+                      <button
+                        type="button"
+                        disabled={entitySlotGlbBusy}
+                        onClick={async () => {
+                          setEntitySlotGlbError(null);
+                          setEntitySlotGlbBusy(true);
+                          try {
+                            await onResetAsset3DGlb(slotId);
+                          } finally {
+                            setEntitySlotGlbBusy(false);
+                          }
+                        }}
+                        style={{
+                          minHeight: '30px',
+                          padding: '0 9px',
+                          borderRadius: '6px',
+                          background: '#334155',
+                          border: '1px solid #64748b',
+                          color: '#f8fafc',
+                          font: "800 10.5px 'Barlow Condensed'",
+                          cursor: entitySlotGlbBusy ? 'wait' : 'pointer',
+                        }}
+                      >
+                        RESET
+                      </button>
+                    )}
+                  </div>
+                  {entitySlotGlbError && (
+                    <div style={{ fontSize: '9.5px', color: '#fca5a5' }}>{entitySlotGlbError}</div>
+                  )}
+                </div>
+              );
+            })()}
+
             {/* Lead Hero Commander Selector (Locked while leading an active march) */}
             {canLeadWithHero && (
               <div
@@ -3756,6 +4156,213 @@ export const MapNavigationUI: React.FC<MapNavigationUIProps> = ({
               </div>
             )}
 
+            {isMyCastle ? (
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                }}
+                onDrop={async (e) => {
+                  e.preventDefault();
+                  const file = e.dataTransfer.files?.[0];
+                  if (!file || !onUploadMyCastleGlb || castleGlbBusy) return;
+                  setCastleGlbError(null);
+                  setCastleGlbBusy(true);
+                  try {
+                    await onUploadMyCastleGlb(file);
+                  } catch (err) {
+                    setCastleGlbError(err instanceof Error ? err.message : 'Failed to load GLB file.');
+                  } finally {
+                    setCastleGlbBusy(false);
+                  }
+                }}
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '7px',
+                  background: 'rgba(15, 23, 42, 0.92)',
+                  padding: '8px 9px',
+                  borderRadius: '8px',
+                  border: '1px solid rgba(56, 189, 248, 0.35)',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
+                  <div>
+                    <div style={{ fontSize: '9.5px', color: '#94a3b8', fontWeight: 700 }}>
+                      MAINLAND 3D CASTLE MODEL
+                    </div>
+                    <div style={{ fontSize: '11.5px', color: '#bae6fd', fontWeight: 700 }}>
+                      {myCastleModelStatus?.source === 'custom'
+                        ? `Uploaded: ${myCastleModelStatus.fileName || 'custom.glb'}`
+                        : myCastleModelStatus?.source === 'local'
+                          ? 'Local Asset: my_castle_rodin.glb'
+                          : 'Procedural Himalayan Keep (Default)'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onCloseSelection();
+                      onToggleViewMode();
+                    }}
+                    style={{
+                      padding: '6px 10px',
+                      borderRadius: '6px',
+                      background: 'linear-gradient(180deg, #059669, #065f46)',
+                      border: '1px solid #34d399',
+                      color: '#ecfdf5',
+                      font: "800 11px 'Barlow Condensed'",
+                      cursor: 'pointer',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    🏰 ENTER CITADEL
+                  </button>
+                </div>
+
+                <input
+                  ref={mainlandCastleGlbInputRef}
+                  type="file"
+                  accept=".glb,.gltf"
+                  style={{ display: 'none' }}
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (!file || !onUploadMyCastleGlb) return;
+                    setCastleGlbError(null);
+                    setCastleGlbBusy(true);
+                    try {
+                      await onUploadMyCastleGlb(file);
+                    } catch (err) {
+                      setCastleGlbError(err instanceof Error ? err.message : 'Failed to load GLB file.');
+                    } finally {
+                      setCastleGlbBusy(false);
+                    }
+                  }}
+                />
+
+                <div style={{ display: 'flex', gap: '6px' }}>
+                  {onUploadMyCastleGlb && (
+                    <button
+                      type="button"
+                      disabled={castleGlbBusy}
+                      onClick={() => mainlandCastleGlbInputRef.current?.click()}
+                      style={{
+                        flex: 1,
+                        minHeight: '32px',
+                        borderRadius: '6px',
+                        background: 'linear-gradient(180deg, #0284c7, #0369a1)',
+                        border: '1px solid #38bdf8',
+                        color: '#fff',
+                        font: "800 11.5px 'Barlow Condensed'",
+                        cursor: castleGlbBusy ? 'wait' : 'pointer',
+                      }}
+                    >
+                      {castleGlbBusy ? 'LOADING...' : 'UPLOAD .GLB'}
+                    </button>
+                  )}
+                  {myCastleModelStatus?.source === 'custom' && onResetMyCastleGlb && (
+                    <button
+                      type="button"
+                      disabled={castleGlbBusy}
+                      onClick={async () => {
+                        setCastleGlbError(null);
+                        setCastleGlbBusy(true);
+                        try {
+                          await onResetMyCastleGlb();
+                        } finally {
+                          setCastleGlbBusy(false);
+                        }
+                      }}
+                      style={{
+                        minHeight: '32px',
+                        padding: '0 10px',
+                        borderRadius: '6px',
+                        background: '#334155',
+                        border: '1px solid #64748b',
+                        color: '#f8fafc',
+                        font: "800 11px 'Barlow Condensed'",
+                        cursor: castleGlbBusy ? 'wait' : 'pointer',
+                      }}
+                    >
+                      RESET
+                    </button>
+                  )}
+                </div>
+
+                {onImportMyCastleGlbUrl && (
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      if (!castleGlbUrlDraft.trim() || castleGlbBusy) return;
+                      setCastleGlbError(null);
+                      setCastleGlbBusy(true);
+                      try {
+                        await onImportMyCastleGlbUrl(castleGlbUrlDraft);
+                        setCastleGlbUrlDraft('');
+                      } catch (err) {
+                        setCastleGlbError(err instanceof Error ? err.message : 'Unable to import model URL.');
+                      } finally {
+                        setCastleGlbBusy(false);
+                      }
+                    }}
+                    style={{ display: 'flex', gap: '5px' }}
+                  >
+                    <input
+                      type="url"
+                      value={castleGlbUrlDraft}
+                      onChange={(e) => setCastleGlbUrlDraft(e.target.value)}
+                      placeholder="Paste direct https://.../*.glb URL"
+                      style={{
+                        flex: 1,
+                        minWidth: 0,
+                        padding: '5px 8px',
+                        borderRadius: '6px',
+                        background: 'rgba(2, 6, 23, 0.85)',
+                        border: '1px solid rgba(56, 189, 248, 0.35)',
+                        color: '#f8fafc',
+                        fontSize: '10.5px',
+                      }}
+                    />
+                    <button
+                      type="submit"
+                      disabled={castleGlbBusy || !castleGlbUrlDraft.trim()}
+                      style={{
+                        padding: '5px 8px',
+                        borderRadius: '6px',
+                        background: '#0f766e',
+                        border: '1px solid #2dd4bf',
+                        color: '#f0fdfa',
+                        font: "800 10.5px 'Barlow Condensed'",
+                        cursor: castleGlbBusy || !castleGlbUrlDraft.trim() ? 'not-allowed' : 'pointer',
+                        opacity: castleGlbBusy || !castleGlbUrlDraft.trim() ? 0.6 : 1,
+                      }}
+                    >
+                      APPLY
+                    </button>
+                  </form>
+                )}
+
+                <div style={{ fontSize: '9.5px', color: '#94a3b8', lineHeight: 1.35 }}>
+                  Hyper3D workspace pages require login — open{' '}
+                  <a
+                    href={HYPER3D_RODIN_CASTLE_WORKSPACE_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    style={{ color: '#7dd3fc', textDecoration: 'underline', fontWeight: 700 }}
+                  >
+                    Hyper3D Rodin
+                  </a>
+                  , export <strong style={{ color: '#e2e8f0' }}>.glb</strong>, and upload above.
+                </div>
+
+                {castleGlbError && (
+                  <div style={{ fontSize: '10px', color: '#fca5a5', background: 'rgba(153, 27, 27, 0.38)', border: '1px solid rgba(248, 113, 113, 0.45)', borderRadius: '5px', padding: '5px 7px' }}>
+                    {castleGlbError}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <>
             {/* Troop Level Selector (Lv 1..5) + Quick Fill Presets */}
             <div style={{ display: 'flex', gap: '3px', alignItems: 'center' }}>
               {([1, 2, 3, 4, 5] as TroopLevel[]).map((lv) => (
@@ -3980,6 +4587,8 @@ export const MapNavigationUI: React.FC<MapNavigationUIProps> = ({
                 </button>
               )}
             </div>
+              </>
+            )}
           </div>
         );
       })()}
@@ -5027,6 +5636,208 @@ export const MapNavigationUI: React.FC<MapNavigationUIProps> = ({
               </div>
             </div>
 
+            {/* Battlefield Audio, Background Music On/Off & Volume Sliders */}
+            <div style={{ marginTop: '14px', borderTop: '1px solid rgba(255,255,255,0.12)', paddingTop: '12px' }}>
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '10px',
+                  background: 'rgba(15, 23, 42, 0.72)',
+                  border: '1px solid rgba(218, 165, 32, 0.35)',
+                  borderRadius: '10px',
+                  padding: '10px 12px',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+                  <div>
+                    <div style={{ font: "800 13.5px 'Barlow Condensed', sans-serif", color: '#fef08a', letterSpacing: '0.03em' }}>
+                      SOUND &amp; BACKGROUND MUSIC
+                    </div>
+                    <div style={{ fontSize: '11px', color: '#94a3b8' }}>
+                      Strings, flutes &amp; war drums · War march stomps, sword/arrow/spear clashes &amp; pain roars
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (audioSettings.muted) {
+                          soundEngine.setMuted(false);
+                        }
+                        if (!audioSettings.sfxEnabled) {
+                          soundEngine.setSfxEnabled(true);
+                        }
+                        soundEngine.playBirdFlightAmbient(false);
+                      }}
+                      style={{
+                        padding: '5px 10px',
+                        borderRadius: '6px',
+                        background: 'rgba(56, 189, 248, 0.16)',
+                        border: '1px solid rgba(56, 189, 248, 0.5)',
+                        color: '#bae6fd',
+                        font: "700 11px 'Barlow Condensed', sans-serif",
+                        cursor: 'pointer',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      Test Bird
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (audioSettings.muted) {
+                          soundEngine.setMuted(false);
+                        }
+                        if (!audioSettings.sfxEnabled) {
+                          soundEngine.setSfxEnabled(true);
+                        }
+                        soundEngine.playMonsterRoar('bear');
+                      }}
+                      style={{
+                        padding: '5px 10px',
+                        borderRadius: '6px',
+                        background: 'rgba(217, 119, 6, 0.2)',
+                        border: '1px solid rgba(245, 158, 11, 0.55)',
+                        color: '#fde68a',
+                        font: "700 11px 'Barlow Condensed', sans-serif",
+                        cursor: 'pointer',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      Test Roar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextMuted = soundEngine.toggleMute();
+                        if (!nextMuted) {
+                          soundEngine.playUiClick();
+                        }
+                      }}
+                      style={{
+                        minWidth: '64px',
+                        padding: '5px 10px',
+                        borderRadius: '6px',
+                        background: audioSettings.muted
+                          ? 'rgba(127, 29, 29, 0.45)'
+                          : 'linear-gradient(180deg, #059669, #065f46)',
+                        border: `1px solid ${audioSettings.muted ? '#f87171' : '#34d399'}`,
+                        color: audioSettings.muted ? '#fecaca' : '#ecfdf5',
+                        font: "800 11px 'Barlow Condensed', sans-serif",
+                        cursor: 'pointer',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {audioSettings.muted ? 'MUTED' : 'ACTIVE'}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Independent Background Music On/Off & Button/SFX On/Off Switches */}
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={audioSettings.musicEnabled}
+                    onClick={() => {
+                      const next = soundEngine.toggleMusicEnabled();
+                      onShowToast?.(next ? 'Background Music ON' : 'Background Music OFF');
+                    }}
+                    style={{
+                      minHeight: '38px',
+                      padding: '6px 10px',
+                      borderRadius: '7px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '6px',
+                      background: audioSettings.musicEnabled ? 'rgba(234, 179, 8, 0.15)' : 'rgba(30, 41, 59, 0.65)',
+                      border: `1px solid ${audioSettings.musicEnabled ? 'rgba(250, 204, 21, 0.55)' : 'rgba(148, 163, 184, 0.3)'}`,
+                      color: '#f8fafc',
+                      font: "700 11.5px 'Barlow Condensed', sans-serif",
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <span>Background Music</span>
+                    <span style={{ color: audioSettings.musicEnabled ? '#fde047' : '#94a3b8', fontWeight: 800 }}>
+                      {audioSettings.musicEnabled ? 'ON' : 'OFF'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={audioSettings.sfxEnabled}
+                    onClick={() => {
+                      const next = !audioSettings.sfxEnabled;
+                      soundEngine.setSfxEnabled(next);
+                      onShowToast?.(next ? 'Button & Action SFX ON' : 'Button & Action SFX OFF');
+                    }}
+                    style={{
+                      minHeight: '38px',
+                      padding: '6px 10px',
+                      borderRadius: '7px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '6px',
+                      background: audioSettings.sfxEnabled ? 'rgba(56, 189, 248, 0.16)' : 'rgba(30, 41, 59, 0.65)',
+                      border: `1px solid ${audioSettings.sfxEnabled ? 'rgba(56, 189, 248, 0.55)' : 'rgba(148, 163, 184, 0.3)'}`,
+                      color: '#f8fafc',
+                      font: "700 11.5px 'Barlow Condensed', sans-serif",
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <span>Button &amp; Combat SFX</span>
+                    <span style={{ color: audioSettings.sfxEnabled ? '#7dd3fc' : '#94a3b8', fontWeight: 800 }}>
+                      {audioSettings.sfxEnabled ? 'ON' : 'OFF'}
+                    </span>
+                  </button>
+                </div>
+
+                {/* Music Volume Slider */}
+                <label style={{ display: 'flex', flexDirection: 'column', gap: '4px', opacity: audioSettings.musicEnabled ? 1 : 0.5 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '11.5px', color: '#e2e8f0' }}>
+                    <span style={{ fontWeight: 600 }}>Strings, Flutes &amp; War Drums Music</span>
+                    <span style={{ font: "700 12px 'Barlow Condensed', sans-serif", color: '#fde047', fontVariantNumeric: 'tabular-nums' }}>
+                      {Math.round(audioSettings.musicVolume * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={1}
+                    value={Math.round(audioSettings.musicVolume * 100)}
+                    onChange={(e) => soundEngine.setMusicVolume(Number(e.target.value) / 100)}
+                    aria-label="Background Music Volume"
+                    style={{ width: '100%', accentColor: '#eab308', cursor: 'pointer' }}
+                  />
+                </label>
+
+                {/* SFX Volume Slider */}
+                <label style={{ display: 'flex', flexDirection: 'column', gap: '4px', opacity: audioSettings.sfxEnabled ? 1 : 0.5 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '11.5px', color: '#e2e8f0' }}>
+                    <span style={{ fontWeight: 600 }}>War March, Sword/Arrow/Spear &amp; Wildlife SFX</span>
+                    <span style={{ font: "700 12px 'Barlow Condensed', sans-serif", color: '#38bdf8', fontVariantNumeric: 'tabular-nums' }}>
+                      {Math.round(audioSettings.sfxVolume * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={1}
+                    value={Math.round(audioSettings.sfxVolume * 100)}
+                    onChange={(e) => soundEngine.setSfxVolume(Number(e.target.value) / 100)}
+                    aria-label="Gameplay Sound Effects Volume"
+                    style={{ width: '100%', accentColor: '#38bdf8', cursor: 'pointer' }}
+                  />
+                </label>
+              </div>
+            </div>
+
             {/* Android App Install & APK Packaging Panel */}
             <div style={{ marginTop: '16px', borderTop: '1px solid rgba(255,255,255,0.12)', paddingTop: '12px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -5745,6 +6556,16 @@ export const MapNavigationUI: React.FC<MapNavigationUIProps> = ({
         }}
         onOpenCommandHub={onOpenCommandHub}
         onShowToast={onShowToast}
+        myCastleModelStatus={myCastleModelStatus}
+        onUploadMyCastleGlb={onUploadMyCastleGlb}
+        onImportMyCastleGlbUrl={onImportMyCastleGlbUrl}
+        onResetMyCastleGlb={onResetMyCastleGlb}
+        cavalryModelStatus={cavalryModelStatus}
+        onUploadCavalryGlb={onUploadCavalryGlb}
+        onImportCavalryGlbUrl={onImportCavalryGlbUrl}
+        onResetCavalryGlb={onResetCavalryGlb}
+        asset3DStatusMap={asset3DStatusMap}
+        onOpenAssetStudio={onOpenAssetStudio}
       />
 
       {/* ============================================================ */}

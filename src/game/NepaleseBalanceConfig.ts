@@ -596,7 +596,22 @@ export interface ActiveMarch {
   heroId?: string;
   heroName?: string;
   stacks: TroopStack[];
-  status: 'marching' | 'gathering' | 'returning';
+  status: 'marching' | 'gathering' | 'attacking' | 'returning';
+  combatPlan?: {
+    startMonsterHp: number;
+    endMonsterHp: number;
+    monsterMaxHp: number;
+    victory: boolean;
+    rounds: number;
+    woundedStacks: TroopStack[];
+    survivingStacks: TroopStack[];
+    woundedByClass: Record<TroopClassId, number>;
+    lostByClass: Record<TroopClassId, number>;
+    survivingByClass: Record<TroopClassId, number>;
+    rewards: Partial<PlayerResources> & { xp: number; equipmentDrop: EquipmentItem | null };
+    notes: string[];
+    lastTickStep: number;
+  };
   distanceTiles: number;
   marchSpeedTilesPerMin: number;
   formulaMarchMinutes: number;

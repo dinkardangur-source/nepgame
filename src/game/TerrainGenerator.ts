@@ -386,6 +386,57 @@ export class TerrainGenerator {
   }
 
   /**
+   * Returns elevated stone deck + sloped approach ramp height when (x, z) lies on any Nile River bridge,
+   * or null when outside bridge bounds.
+   */
+  public getNileBridgeHeightAt(x: number, z: number, terrainY?: number): number | null {
+    for (let i = 0; i < NILE_HIGHWAY_BRIDGES.length; i++) {
+      const b = NILE_HIGHWAY_BRIDGES[i];
+      const dx = x - b.x;
+      const dz = z - b.z;
+      const along = b.orientation === 'ns_road' ? Math.abs(dz) : Math.abs(dx);
+      const across = b.orientation === 'ns_road' ? Math.abs(dx) : Math.abs(dz);
+
+      // Bridge deck half-span = 22.0, ramp extends out to ~30.6, road half-width = 6.75 (+ lateral margin)
+      if (along > 31.5 || across > 9.4) continue;
+
+      const waterY = this.getNileWaterSurfaceY(b.z);
+      const deckTopY = waterY + 2.95; // deck center 2.3 + half thickness 0.65
+      const rampSlope = Math.tan(0.22); // matches 0.22 rad bridge approach ramp pitch
+
+      let surfaceY: number;
+      if (along <= 22.0) {
+        surfaceY = deckTopY;
+      } else {
+        const rampDrop = (along - 22.0) * rampSlope;
+        const rawRampY = deckTopY - rampDrop;
+        const groundY = terrainY ?? this.getHeightAt(x, z);
+        const endFade = 1 - THREE.MathUtils.smoothstep(along, 29.2, 31.5);
+        surfaceY = THREE.MathUtils.lerp(groundY, Math.max(groundY, rawRampY), endFade);
+      }
+
+      if (across > 7.2) {
+        const groundY = terrainY ?? this.getHeightAt(x, z);
+        const sideFade = 1 - THREE.MathUtils.smoothstep(across, 7.2, 9.4);
+        return THREE.MathUtils.lerp(groundY, Math.max(groundY, surfaceY), sideFade);
+      }
+
+      return surfaceY;
+    }
+    return null;
+  }
+
+  /**
+   * Walkable surface elevation for troops, columns, dust, and tactical lines:
+   * combines natural terrain with elevated Nile highway stone arch bridge decks & ramps.
+   */
+  public getWalkableHeightAt(x: number, z: number): number {
+    const terrainY = this.getHeightAt(x, z);
+    const bridgeY = this.getNileBridgeHeightAt(x, z, terrainY);
+    return bridgeY !== null ? Math.max(terrainY, bridgeY) : terrainY;
+  }
+
+  /**
    * Continuous smooth elevation function for any (x, z) in the 3200x3200 realm.
    * Produces realistic readable elevation terraces with full-map lush green land
    * and a continuous south-to-north Nile River basin.
@@ -2073,7 +2124,7 @@ export class TerrainGenerator {
       archGeo: new THREE.BoxGeometry(span - 8, 1.8, roadW - 1.2),
       parapetGeo: new THREE.BoxGeometry(span, 1.4, 1.0),
       pierGeo: new THREE.BoxGeometry(4.2, 4.6, roadW + 1.4),
-      rampGeo: new THREE.BoxGeometry(8.5, 1.1, roadW),
+      rampGeo: new THREE.BoxGeometry(9.6, 1.1, roadW),
       postGeo: new THREE.BoxGeometry(1.7, 2.8, 1.7),
       capGeo: new THREE.SphereGeometry(0.65, 8, 8),
     };
@@ -2123,10 +2174,10 @@ export class TerrainGenerator {
       group.add(pier);
     }
 
-    // 5. Sloped Stone Approach Ramps on West & East banks
+    // 5. Sloped Stone Approach Ramps on West & East banks (flush with 2.95 deck top)
     for (const side of [-1, 1]) {
       const ramp = new THREE.Mesh(res.rampGeo, res.deckMat);
-      ramp.position.set(side * (span * 0.5 + 3.2), 1.4, 0);
+      ramp.position.set(side * (span * 0.5 + 3.6), 1.62, 0);
       ramp.rotation.z = side * -0.22;
       ramp.receiveShadow = true;
       group.add(ramp);

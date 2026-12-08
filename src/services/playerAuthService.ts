@@ -27,7 +27,15 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
-import { OperationType, auth, db, googleProvider, handleFirestoreError } from '../firebase';
+import {
+  OperationType,
+  auth,
+  db,
+  extractReadableFirestoreError,
+  googleProvider,
+  handleFirestoreError,
+  isTransientFirestoreUnavailableError,
+} from '../firebase';
 
 // Blueprint-synchronized validation constants
 export const USERNAME_MIN_LENGTH = 3;
@@ -201,6 +209,12 @@ export function mapAuthErrorMessage(error: unknown): string {
       if (message.toLowerCase().includes('requested action is invalid')) {
         return 'Google Sign-In could not verify this domain or popup session. Please use Email & Password sign-in or open from the authorized web URL.';
       }
+      if (isTransientFirestoreUnavailableError(error)) {
+        return 'Cloud archives are temporarily unreachable. Please check your connection and try again.';
+      }
+      if (message.startsWith('{') && message.includes('"operationType"')) {
+        return extractReadableFirestoreError(error, 'Unable to complete cloud request. Please try again.');
+      }
       if (message.includes('Firebase:') && message.includes('(')) {
         return message.replace(/^Firebase:\s*/i, '');
       }
@@ -240,11 +254,16 @@ async function reserveUniqueUsername(uid: string, desiredName: string): Promise<
   let candidateName = cleanName.length >= 3 ? cleanName : `${cleanName} Hero`;
 
   // Check primary slug first; if taken, append short UID suffix for Google auto-provisioning
-  const existing = await getDoc(doc(db, 'usernames', candidateSlug));
-  if (existing.exists() && existing.data()?.uid !== uid) {
-    const suffix = uid.slice(0, 4).toLowerCase().replace(/[^a-z0-9]/g, 'x');
-    candidateSlug = `${candidateSlug.slice(0, USERNAME_MAX_LENGTH - 5)}_${suffix}`;
-    candidateName = `${candidateName.slice(0, USERNAME_MAX_LENGTH - 5)}_${suffix}`;
+  const primaryPath = `usernames/${candidateSlug}`;
+  try {
+    const existing = await getDoc(doc(db, 'usernames', candidateSlug));
+    if (existing.exists() && existing.data()?.uid !== uid) {
+      const suffix = uid.slice(0, 4).toLowerCase().replace(/[^a-z0-9]/g, 'x');
+      candidateSlug = `${candidateSlug.slice(0, USERNAME_MAX_LENGTH - 5)}_${suffix}`;
+      candidateName = `${candidateName.slice(0, USERNAME_MAX_LENGTH - 5)}_${suffix}`;
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, primaryPath);
   }
 
   const indexPath = `usernames/${candidateSlug}`;
@@ -262,6 +281,56 @@ async function reserveUniqueUsername(uid: string, desiredName: string): Promise<
   }
 
   return { username: candidateName, usernameLower: candidateSlug };
+}
+
+export function buildFallbackPlayerDocs(
+  user: User,
+  overrides?: { username?: string; kingdomName?: string; provider?: AuthProviderKind }
+): { profile: PlayerProfile; privateAccount: PrivateAccount } {
+  const email = user.email || '';
+  const rawName =
+    overrides?.username?.trim() ||
+    user.displayName?.trim() ||
+    (email ? email.split('@')[0] : '') ||
+    'Commander';
+  const username = (rawName.replace(/[^a-zA-Z0-9_ ]/g, '').trim() || 'Commander').slice(
+    0,
+    USERNAME_MAX_LENGTH
+  );
+  const usernameLower = (normalizeUsernameSlug(username) || 'commander').slice(
+    0,
+    USERNAME_MAX_LENGTH
+  );
+  const providerId: AuthProviderKind =
+    overrides?.provider ??
+    (user.providerData.some((p) => p?.providerId === 'google.com') ? 'google.com' : 'password');
+  const kingdomName = (overrides?.kingdomName?.trim() || `${username}'s Bastion`).slice(
+    0,
+    KINGDOM_NAME_MAX_LENGTH
+  );
+  const nowIso = new Date().toISOString();
+  return {
+    profile: {
+      uid: user.uid,
+      username,
+      usernameLower,
+      avatarId: 'hero_bhimsen_thapa',
+      kingdomName,
+      level: 1,
+      provider: providerId,
+      emailVerified: Boolean(user.emailVerified),
+      createdAt: nowIso,
+      lastLoginAt: nowIso,
+    },
+    privateAccount: {
+      uid: user.uid,
+      email: email.slice(0, EMAIL_MAX_LENGTH),
+      allowFriendRequests: true,
+      showOnlineStatus: true,
+      showKingdomStats: true,
+      updatedAt: nowIso,
+    },
+  };
 }
 
 export async function ensurePlayerProfileDocs(
@@ -460,9 +529,15 @@ export async function signInWithEmail(params: {
       params.rememberMe ? browserLocalPersistence : browserSessionPersistence
     );
     const cred = await signInWithEmailAndPassword(auth, params.email.trim(), params.password);
-    const { profile, privateAccount } = await ensurePlayerProfileDocs(cred.user);
+    let docs: { profile: PlayerProfile; privateAccount: PrivateAccount };
+    try {
+      docs = await ensurePlayerProfileDocs(cred.user);
+    } catch (docErr) {
+      if (!isTransientFirestoreUnavailableError(docErr)) throw docErr;
+      docs = buildFallbackPlayerDocs(cred.user, { provider: 'password' });
+    }
     clearAuthFailures('login');
-    return { user: cred.user, profile, privateAccount };
+    return { user: cred.user, profile: docs.profile, privateAccount: docs.privateAccount };
   } catch (error) {
     recordAuthFailure('login');
     throw new Error(mapAuthErrorMessage(error));
@@ -575,13 +650,26 @@ export async function completeNativeGoogleCallbackUrl(
   await setPersistence(auth, rememberMe ? browserLocalPersistence : browserSessionPersistence);
   const credential = GoogleAuthProvider.credential(idToken || null, accessToken || null);
   const cred = await signInWithCredential(auth, credential);
-  const existingSnap = await getDoc(doc(db, 'users', cred.user.uid));
-  const isNewUser = !existingSnap.exists();
-  const { profile, privateAccount } = await ensurePlayerProfileDocs(cred.user, {
-    provider: 'google.com',
-  });
+  let isNewUser = false;
+  try {
+    const existingSnap = await getDoc(doc(db, 'users', cred.user.uid));
+    isNewUser = !existingSnap.exists();
+  } catch (docErr) {
+    if (!isTransientFirestoreUnavailableError(docErr)) {
+      handleFirestoreError(docErr, OperationType.GET, `users/${cred.user.uid}`);
+    }
+  }
+  let docs: { profile: PlayerProfile; privateAccount: PrivateAccount };
+  try {
+    docs = await ensurePlayerProfileDocs(cred.user, {
+      provider: 'google.com',
+    });
+  } catch (docErr) {
+    if (!isTransientFirestoreUnavailableError(docErr)) throw docErr;
+    docs = buildFallbackPlayerDocs(cred.user, { provider: 'google.com' });
+  }
   clearAuthFailures('login');
-  return { user: cred.user, profile, privateAccount, isNewUser };
+  return { user: cred.user, profile: docs.profile, privateAccount: docs.privateAccount, isNewUser };
 }
 
 async function signInViaAndroidChromeRelay(
@@ -666,13 +754,26 @@ export async function signInWithGooglePopup(
 
     await setPersistence(auth, rememberMe ? browserLocalPersistence : browserSessionPersistence);
     const cred = await signInWithPopup(auth, googleProvider);
-    const existingSnap = await getDoc(doc(db, 'users', cred.user.uid));
-    const isNewUser = !existingSnap.exists();
-    const { profile, privateAccount } = await ensurePlayerProfileDocs(cred.user, {
-      provider: 'google.com',
-    });
+    let isNewUser = false;
+    try {
+      const existingSnap = await getDoc(doc(db, 'users', cred.user.uid));
+      isNewUser = !existingSnap.exists();
+    } catch (docErr) {
+      if (!isTransientFirestoreUnavailableError(docErr)) {
+        handleFirestoreError(docErr, OperationType.GET, `users/${cred.user.uid}`);
+      }
+    }
+    let docs: { profile: PlayerProfile; privateAccount: PrivateAccount };
+    try {
+      docs = await ensurePlayerProfileDocs(cred.user, {
+        provider: 'google.com',
+      });
+    } catch (docErr) {
+      if (!isTransientFirestoreUnavailableError(docErr)) throw docErr;
+      docs = buildFallbackPlayerDocs(cred.user, { provider: 'google.com' });
+    }
     clearAuthFailures('login');
-    return { user: cred.user, profile, privateAccount, isNewUser };
+    return { user: cred.user, profile: docs.profile, privateAccount: docs.privateAccount, isNewUser };
   } catch (error) {
     throw new Error(mapAuthErrorMessage(error));
   }
@@ -737,15 +838,23 @@ export async function updatePlayerAccountProfile(
     const clean = updates.username.trim();
     const slug = normalizeUsernameSlug(clean);
     if (slug !== currentProfile.usernameLower) {
-      const snap = await getDoc(doc(db, 'usernames', slug));
-      if (snap.exists() && snap.data()?.uid !== uid) {
-        throw new Error('That username is already taken.');
+      const slugPath = `usernames/${slug}`;
+      try {
+        const snap = await getDoc(doc(db, 'usernames', slug));
+        if (snap.exists() && snap.data()?.uid !== uid) {
+          throw new Error('That username is already taken.');
+        }
+        await setDoc(doc(db, 'usernames', slug), {
+          uid,
+          username: clean,
+          createdAt: serverTimestamp(),
+        });
+      } catch (error) {
+        if (error instanceof Error && error.message === 'That username is already taken.') {
+          throw error;
+        }
+        handleFirestoreError(error, OperationType.WRITE, slugPath);
       }
-      await setDoc(doc(db, 'usernames', slug), {
-        uid,
-        username: clean,
-        createdAt: serverTimestamp(),
-      });
       if (currentProfile.usernameLower) {
         try {
           await deleteDoc(doc(db, 'usernames', currentProfile.usernameLower));

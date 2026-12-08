@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { InteractiveObject, UnitCounts } from '../types/game';
+import { soundEngine } from '../game/SoundEngine';
 
 interface RadialTroopDialProps {
   isOpen: boolean;
@@ -41,25 +42,8 @@ export const RadialTroopDial: React.FC<RadialTroopDialProps> = ({
   const dialRef = useRef<HTMLDivElement | null>(null);
 
   // Tactical Web Audio pop click for physical tactile feedback on hover
-  const playTacticalPop = (freq = 520) => {
-    try {
-      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-      if (!AudioCtx) return;
-      const ctx = new AudioCtx();
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(freq, ctx.currentTime);
-      osc.frequency.exponentialRampToValueAtTime(freq * 1.5, ctx.currentTime + 0.05);
-      gain.gain.setValueAtTime(0.035, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.06);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start();
-      osc.stop(ctx.currentTime + 0.06);
-    } catch {
-      // AudioContext unavailable or not yet interacted
-    }
+  const playTacticalPop = (_freq = 520) => {
+    soundEngine.playUiClick();
   };
 
   // Initialize with 50% available troops whenever opened

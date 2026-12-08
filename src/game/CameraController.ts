@@ -29,6 +29,11 @@ export interface CameraControllerOptions {
     maxZoom?: number;
   }) => void;
   onSelectObject?: (obj: THREE.Object3D | null, screenPos: { x: number; y: number } | null) => void;
+  onRightClick?: (
+    groundPoint: THREE.Vector3 | null,
+    hitObject: THREE.Object3D | null,
+    screenPos: { x: number; y: number }
+  ) => void;
   pickableObjects?: THREE.Object3D[];
 }
 
@@ -43,15 +48,17 @@ export class CameraController {
   private homeCoords = { x: 1600, z: 1568 };
 
   // Zoom management:
-  // - World Land mode dynamically caps maxZoom/minZoom so reference world assets (~14m) render 50px max down to 25px min.
+  // - World Land ("main land") keeps minZoom at 25px reference asset view (Zoom Out 100) and allows up to 4.0x max close-up zoom.
   // - Inside Kingdom mode keeps 0.24x..3.2x zoom for detailed courtyard inspection.
   public static readonly WORLD_ASSET_MAX_PX = 50;
   public static readonly WORLD_ASSET_MIN_PX = 25;
   public static readonly WORLD_ASSET_REF_METERS = 14.0;
-  public zoom = 0.27;
-  private desiredZoom = 0.27;
+  public static readonly WORLD_MAINLAND_MAX_ZOOM = 4.0;
+  public static readonly WORLD_DEFAULT_HOME_ZOOM = 0.5016;
+  public zoom = 0.5016;
+  private desiredZoom = 0.5016;
   public minZoom = 0.135;
-  public maxZoom = 0.27;
+  public maxZoom = 4.0;
 
   // True 2.5D Orthographic Isometric Viewing Angles:
   // Classic 45-deg southeast azimuth (yaw = PI/4) & atan(1/sqrt(2)) (~35.264 deg) isometric elevation
@@ -94,6 +101,11 @@ export class CameraController {
     maxZoom?: number;
   }) => void;
   private onSelectObject?: (obj: THREE.Object3D | null, screenPos: { x: number; y: number } | null) => void;
+  private onRightClick?: (
+    groundPoint: THREE.Vector3 | null,
+    hitObject: THREE.Object3D | null,
+    screenPos: { x: number; y: number }
+  ) => void;
   private pickableObjects: THREE.Object3D[] = [];
   private raycaster = new THREE.Raycaster();
 
@@ -121,6 +133,7 @@ export class CameraController {
     this.maxZoom = options.maxZoom ?? 3.2;
     this.onUpdate = options.onUpdate;
     this.onSelectObject = options.onSelectObject;
+    this.onRightClick = options.onRightClick;
     this.pickableObjects = options.pickableObjects ?? [];
 
     if (options.initialTarget) {
@@ -130,8 +143,13 @@ export class CameraController {
     }
 
     this.syncZoomBounds();
-    this.zoom = this.maxZoom;
-    this.desiredZoom = this.maxZoom;
+    const initialZoom = THREE.MathUtils.clamp(
+      CameraController.WORLD_DEFAULT_HOME_ZOOM,
+      this.minZoom,
+      this.maxZoom
+    );
+    this.zoom = initialZoom;
+    this.desiredZoom = initialZoom;
 
     const w = Math.max(1, this.domElement.clientWidth || 16);
     const h = Math.max(1, this.domElement.clientHeight || 9);
@@ -149,7 +167,7 @@ export class CameraController {
 
   /**
    * Synchronizes zoom limits for the active scene mode:
-   * - World Land: caps maxZoom so reference assets (~14m) measure ~50px and minZoom so they measure ~25px
+   * - World Land: allows zooming all the way in up to 4.0x while keeping Zoom Out 100 anchored at 25px reference asset height
    * - Inside Kingdom: keeps 0.24x..3.2x zoom range
    */
   public syncZoomBounds() {
@@ -159,9 +177,7 @@ export class CameraController {
     } else {
       const viewH = Math.max(320, this.domElement?.clientHeight || 800);
       const worldSpan = this.BASE_ORTHO_HALF_HEIGHT * 2;
-      this.maxZoom =
-        (CameraController.WORLD_ASSET_MAX_PX * worldSpan) /
-        (viewH * CameraController.WORLD_ASSET_REF_METERS);
+      this.maxZoom = CameraController.WORLD_MAINLAND_MAX_ZOOM;
       this.minZoom =
         (CameraController.WORLD_ASSET_MIN_PX * worldSpan) /
         (viewH * CameraController.WORLD_ASSET_REF_METERS);
@@ -231,7 +247,11 @@ export class CameraController {
       this.getGroundHeight(this.homeCoords.x, this.homeCoords.z),
       this.homeCoords.z
     );
-    this.desiredZoom = THREE.MathUtils.clamp(0.5016, this.minZoom, this.maxZoom);
+    this.desiredZoom = THREE.MathUtils.clamp(
+      CameraController.WORLD_DEFAULT_HOME_ZOOM,
+      this.minZoom,
+      this.maxZoom
+    );
     this.desiredYaw = CameraController.ISO_YAW;
     this.desiredPitch = CameraController.ISO_PITCH;
     if (snapImmediately) {
@@ -315,10 +335,9 @@ export class CameraController {
    * Adjust zoom step proportionally so zooming across active range is smooth
    */
   public adjustZoom(delta: number) {
-    const span = Math.max(0.02, this.maxZoom - this.minZoom);
     const scaledDelta = this.insideKingdomMode
       ? delta * Math.max(0.35, this.desiredZoom)
-      : delta * span * 1.35;
+      : delta * Math.max(0.18, this.desiredZoom * 1.15);
     this.desiredZoom = THREE.MathUtils.clamp(this.desiredZoom + scaledDelta, this.minZoom, this.maxZoom);
     this.clampDesiredTargetToMap();
   }
@@ -612,8 +631,12 @@ export class CameraController {
     this.lastPinchDistance = 0;
     this.hadMultiTouch = false;
 
-    if (allowSelection && wasPrimary && !wasRight && !wasDragging && !wasMultiTouch) {
-      this.handleObjectSelection(e.clientX, e.clientY, isTouchTap);
+    if (allowSelection && wasPrimary && !wasDragging && !wasMultiTouch) {
+      if (wasRight) {
+        this.handleRightClickDispatch(e.clientX, e.clientY);
+      } else {
+        this.handleObjectSelection(e.clientX, e.clientY, isTouchTap);
+      }
     }
   }
 
@@ -719,14 +742,18 @@ export class CameraController {
       );
       this.raycaster.setFromCamera(this._ndc, this.camera);
       const intersects = this.raycaster.intersectObjects(this.pickableObjects, true);
-      const visibleHit = intersects.find((hit) => {
-        let node: THREE.Object3D | null = hit.object;
+      const isNodeVisible = (obj: THREE.Object3D): boolean => {
+        let node: THREE.Object3D | null = obj;
         while (node) {
           if (!node.visible) return false;
           node = node.parent;
         }
         return true;
-      });
+      };
+      const visibleGuardHit = intersects.find(
+        (hit) => hit.object.userData?.isGateGuardHit && isNodeVisible(hit.object)
+      );
+      const visibleHit = visibleGuardHit ?? intersects.find((hit) => isNodeVisible(hit.object));
       if (visibleHit) {
         hitObj = visibleHit.object;
         break;
@@ -739,6 +766,7 @@ export class CameraController {
         hit.parent &&
         !hit.userData?.gameEntity &&
         !hit.userData?.insidePlotId &&
+        !hit.userData?.insideUnitId &&
         !hit.userData?.isReservedPlot &&
         !hit.userData?.gameData
       ) {
@@ -749,6 +777,55 @@ export class CameraController {
     } else {
       this.onSelectObject(null, null);
     }
+  }
+
+  private handleRightClickDispatch(clientX: number, clientY: number) {
+    if (!this.onRightClick) return;
+    const rect = this.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+
+    this._ndc.set(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1
+    );
+    this.raycaster.setFromCamera(this._ndc, this.camera);
+    const intersects = this.raycaster.intersectObjects(this.pickableObjects, true);
+    const isNodeVisible = (obj: THREE.Object3D): boolean => {
+      let node: THREE.Object3D | null = obj;
+      while (node) {
+        if (!node.visible) return false;
+        node = node.parent;
+      }
+      return true;
+    };
+    const visibleGuardHit = intersects.find(
+      (hit) => hit.object.userData?.isGateGuardHit && isNodeVisible(hit.object)
+    );
+    const visibleHit = visibleGuardHit ?? intersects.find((hit) => isNodeVisible(hit.object));
+
+    let resolvedHit: THREE.Object3D | null = null;
+    if (visibleHit) {
+      let hit = visibleHit.object;
+      while (
+        hit.parent &&
+        !hit.userData?.gameEntity &&
+        !hit.userData?.insidePlotId &&
+        !hit.userData?.insideUnitId &&
+        !hit.userData?.isReservedPlot &&
+        !hit.userData?.gameData
+      ) {
+        if (hit.parent.type === 'Scene') break;
+        hit = hit.parent;
+      }
+      resolvedHit = hit;
+    }
+
+    const groundHit = this.getGroundIntersection(clientX, clientY);
+    const groundPt = groundHit ? groundHit.clone() : null;
+    this.onRightClick(groundPt, resolvedHit, {
+      x: clientX - rect.left,
+      y: clientY - rect.top,
+    });
   }
 
   /**

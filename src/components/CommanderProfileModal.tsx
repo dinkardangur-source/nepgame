@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { getHeroPortraitUrl } from '../game/HeroPortraits';
 import {
   CalculatedBonuses,
@@ -14,6 +14,14 @@ import type { CommandHubTab } from './CommandHubDrawer';
 import { Profile3DBadge, Profile3DCrestViewport } from './Profile3DEmblems';
 import type { Profile3DIconKey } from '../game/Profile3DModels';
 import { useAuth } from '../context/AuthContext';
+import { AudioSettingsState, soundEngine } from '../game/SoundEngine';
+import {
+  ASSET_3D_SLOT_CATALOG,
+  Asset3DCategory,
+  Asset3DStatusMap,
+  Custom3DModelSlotId,
+  HYPER3D_RODIN_CASTLE_WORKSPACE_URL,
+} from '../services/customCastleModelStore';
 
 type ProfileTopTab = 'profile' | 'kingdom' | 'nft' | 'account' | 'option';
 type ProfileFooterPanel = 'none' | 'history' | 'mastery' | 'ranking';
@@ -47,6 +55,16 @@ interface CommanderProfileModalProps {
   onOpenInventory: () => void;
   onOpenCommandHub: (tab: CommandHubTab) => void;
   onShowToast?: (msg: string) => void;
+  myCastleModelStatus?: { source: 'custom' | 'local' | 'procedural'; fileName?: string };
+  onUploadMyCastleGlb?: (file: File) => Promise<void>;
+  onImportMyCastleGlbUrl?: (url: string) => Promise<void>;
+  onResetMyCastleGlb?: () => Promise<void>;
+  cavalryModelStatus?: { source: 'custom' | 'local' | 'procedural'; fileName?: string };
+  onUploadCavalryGlb?: (file: File) => Promise<void>;
+  onImportCavalryGlbUrl?: (url: string) => Promise<void>;
+  onResetCavalryGlb?: () => Promise<void>;
+  asset3DStatusMap?: Asset3DStatusMap;
+  onOpenAssetStudio?: (category?: Asset3DCategory | 'all', slotId?: Custom3DModelSlotId | null) => void;
 }
 
 export const CommanderProfileModal: React.FC<CommanderProfileModalProps> = ({
@@ -78,6 +96,16 @@ export const CommanderProfileModal: React.FC<CommanderProfileModalProps> = ({
   onOpenInventory,
   onOpenCommandHub,
   onShowToast,
+  myCastleModelStatus,
+  onUploadMyCastleGlb,
+  onImportMyCastleGlbUrl,
+  onResetMyCastleGlb,
+  cavalryModelStatus,
+  onUploadCavalryGlb,
+  onImportCavalryGlbUrl,
+  onResetCavalryGlb,
+  asset3DStatusMap,
+  onOpenAssetStudio,
 }) => {
   const {
     user,
@@ -91,14 +119,21 @@ export const CommanderProfileModal: React.FC<CommanderProfileModalProps> = ({
   const [showcase3DKey, setShowcase3DKey] = useState<Profile3DIconKey>('royal_crown');
   const [isEditingName, setIsEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState(commanderName);
-  const [soundEnabled, setSoundEnabled] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem('himalayan_sfx_enabled') !== 'false';
-    } catch {
-      return true;
-    }
-  });
+  const [audioSettings, setAudioSettings] = useState<AudioSettingsState>(() => soundEngine.getSettings());
+  const soundEnabled = !audioSettings.muted;
   const [compactHudMode, setCompactHudMode] = useState<boolean>(false);
+  const [isUpdatingCastleGlb, setIsUpdatingCastleGlb] = useState(false);
+  const [castleUrlDraft, setCastleUrlDraft] = useState('');
+  const [castleUrlFeedback, setCastleUrlFeedback] = useState<string | null>(null);
+  const castleGlbInputRef = useRef<HTMLInputElement | null>(null);
+  const [isUpdatingCavalryGlb, setIsUpdatingCavalryGlb] = useState(false);
+  const [cavalryUrlDraft, setCavalryUrlDraft] = useState('');
+  const [cavalryUrlFeedback, setCavalryUrlFeedback] = useState<string | null>(null);
+  const cavalryGlbInputRef = useRef<HTMLInputElement | null>(null);
+
+  React.useEffect(() => {
+    return soundEngine.subscribe(setAudioSettings);
+  }, []);
 
   React.useEffect(() => {
     if (isOpen) {
@@ -465,6 +500,399 @@ export const CommanderProfileModal: React.FC<CommanderProfileModalProps> = ({
               OPEN PARCHMENT WORLDMAP
             </button>
           </div>
+          {onOpenAssetStudio && (
+            <div
+              style={{
+                padding: '10px 12px',
+                borderRadius: '8px',
+                background: 'rgba(15, 23, 42, 0.94)',
+                border: '1px solid rgba(250, 204, 21, 0.34)',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: '10px',
+                flexWrap: 'wrap',
+              }}
+            >
+              <div>
+                <div style={{ fontSize: '10.5px', color: '#fde047', font: "800 12px 'Barlow Condensed', sans-serif", letterSpacing: '0.04em' }}>
+                  3D ASSET STUDIO · ALL {ASSET_3D_SLOT_CATALOG.length} GAME SLOTS
+                </div>
+                <div style={{ fontSize: '11.5px', color: '#cbd5e1', fontVariantNumeric: 'tabular-nums' }}>
+                  Magar Infantry, Limbu Archery, Thakuri Cavalry, Shrines, Congress, Kingdom Buildings, Resources &amp; Monsters
+                  {' · '}
+                  <strong style={{ color: '#86efac' }}>
+                    {ASSET_3D_SLOT_CATALOG.filter((slot) => asset3DStatusMap?.[slot.slotId]?.source === 'custom').length} custom .GLB active
+                  </strong>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenAssetStudio('all', null);
+                }}
+                style={{
+                  minHeight: '38px',
+                  padding: '7px 14px',
+                  borderRadius: '8px',
+                  background: 'linear-gradient(180deg, #ca8a04, #854d0e)',
+                  borderTop: '1px solid #fde047',
+                  borderBottom: '3px solid #422006',
+                  color: '#fefce8',
+                  font: "800 12.5px 'Barlow Condensed', sans-serif",
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                OPEN 3D ASSET STUDIO
+              </button>
+            </div>
+          )}
+          {(onUploadMyCastleGlb || onImportMyCastleGlbUrl) && (
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+              }}
+              onDrop={async (e) => {
+                e.preventDefault();
+                const file = e.dataTransfer.files?.[0];
+                if (!file || !onUploadMyCastleGlb || isUpdatingCastleGlb) return;
+                setCastleUrlFeedback(null);
+                setIsUpdatingCastleGlb(true);
+                try {
+                  await onUploadMyCastleGlb(file);
+                } catch (err) {
+                  setCastleUrlFeedback(err instanceof Error ? err.message : 'Failed to load GLB file.');
+                } finally {
+                  setIsUpdatingCastleGlb(false);
+                }
+              }}
+              style={{
+                padding: '10px 12px',
+                borderRadius: '8px',
+                background: 'rgba(11,23,44,0.92)',
+                border: '1px solid rgba(56,189,248,0.34)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '8px',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <div>
+                  <div style={{ fontSize: '11px', color: '#94a3b8' }}>MY CASTLE 3D MODEL (.GLB) · MAINLAND ONLY</div>
+                  <div style={{ font: "700 12.5px 'Plus Jakarta Sans', sans-serif", color: '#bae6fd' }}>
+                    {myCastleModelStatus?.source === 'custom'
+                      ? `Uploaded GLB: ${myCastleModelStatus.fileName || 'custom.glb'}`
+                      : myCastleModelStatus?.source === 'local'
+                        ? 'Local Asset: my_castle_rodin.glb'
+                        : 'Procedural Himalayan Keep (Fallback)'}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                  <input
+                    ref={castleGlbInputRef}
+                    type="file"
+                    accept=".glb,.gltf"
+                    style={{ display: 'none' }}
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!file || !onUploadMyCastleGlb) return;
+                      setCastleUrlFeedback(null);
+                      setIsUpdatingCastleGlb(true);
+                      try {
+                        await onUploadMyCastleGlb(file);
+                      } catch (err) {
+                        setCastleUrlFeedback(err instanceof Error ? err.message : 'Failed to load GLB file.');
+                      } finally {
+                        setIsUpdatingCastleGlb(false);
+                      }
+                    }}
+                  />
+                  {onUploadMyCastleGlb && (
+                    <button
+                      type="button"
+                      disabled={isUpdatingCastleGlb}
+                      onClick={() => castleGlbInputRef.current?.click()}
+                      style={{
+                        padding: '6px 11px',
+                        borderRadius: '7px',
+                        background: 'linear-gradient(180deg, #0284c7, #0369a1)',
+                        borderTop: '1px solid #7dd3fc',
+                        borderBottom: '2.5px solid #0c4a6e',
+                        color: '#fff',
+                        font: "800 12px 'Barlow Condensed'",
+                        cursor: isUpdatingCastleGlb ? 'wait' : 'pointer',
+                      }}
+                    >
+                      {isUpdatingCastleGlb ? 'LOADING...' : 'UPLOAD .GLB'}
+                    </button>
+                  )}
+                  {myCastleModelStatus?.source === 'custom' && onResetMyCastleGlb && (
+                    <button
+                      type="button"
+                      disabled={isUpdatingCastleGlb}
+                      onClick={async () => {
+                        setCastleUrlFeedback(null);
+                        setIsUpdatingCastleGlb(true);
+                        try {
+                          await onResetMyCastleGlb();
+                        } finally {
+                          setIsUpdatingCastleGlb(false);
+                        }
+                      }}
+                      style={{
+                        padding: '6px 11px',
+                        borderRadius: '7px',
+                        background: 'linear-gradient(180deg, #475569, #334155)',
+                        borderTop: '1px solid #94a3b8',
+                        borderBottom: '2.5px solid #1e293b',
+                        color: '#f8fafc',
+                        font: "800 12px 'Barlow Condensed'",
+                        cursor: isUpdatingCastleGlb ? 'wait' : 'pointer',
+                      }}
+                    >
+                      RESET DEFAULT
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {onImportMyCastleGlbUrl && (
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!castleUrlDraft.trim() || isUpdatingCastleGlb) return;
+                    setCastleUrlFeedback(null);
+                    setIsUpdatingCastleGlb(true);
+                    try {
+                      await onImportMyCastleGlbUrl(castleUrlDraft);
+                      setCastleUrlDraft('');
+                    } catch (err) {
+                      setCastleUrlFeedback(err instanceof Error ? err.message : 'Unable to import model URL.');
+                    } finally {
+                      setIsUpdatingCastleGlb(false);
+                    }
+                  }}
+                  style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}
+                >
+                  <input
+                    type="url"
+                    value={castleUrlDraft}
+                    onChange={(e) => setCastleUrlDraft(e.target.value)}
+                    placeholder="Paste direct https://.../*.glb download URL"
+                    style={{
+                      flex: 1,
+                      minWidth: '180px',
+                      padding: '6px 9px',
+                      borderRadius: '6px',
+                      background: 'rgba(15, 23, 42, 0.95)',
+                      border: '1px solid rgba(56, 189, 248, 0.35)',
+                      color: '#f8fafc',
+                      fontSize: '11.5px',
+                    }}
+                  />
+                  <button
+                    type="submit"
+                    disabled={isUpdatingCastleGlb || !castleUrlDraft.trim()}
+                    style={{
+                      padding: '6px 10px',
+                      borderRadius: '6px',
+                      background: 'linear-gradient(180deg, #059669, #065f46)',
+                      border: '1px solid #34d399',
+                      color: '#ecfdf5',
+                      font: "800 11.5px 'Barlow Condensed'",
+                      cursor: isUpdatingCastleGlb || !castleUrlDraft.trim() ? 'not-allowed' : 'pointer',
+                      opacity: isUpdatingCastleGlb || !castleUrlDraft.trim() ? 0.6 : 1,
+                    }}
+                  >
+                    APPLY URL
+                  </button>
+                </form>
+              )}
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', fontSize: '10.5px', color: '#94a3b8', lineHeight: 1.35 }}>
+                <span>
+                  Hyper3D Rodin workspace links require login. Export <strong style={{ color: '#e2e8f0' }}>.glb</strong> from Hyper3D and upload above (or save as <code style={{ color: '#bae6fd' }}>public/assets/models/my_castle_rodin.glb</code>).
+                </span>
+                <a
+                  href={HYPER3D_RODIN_CASTLE_WORKSPACE_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{ color: '#7dd3fc', fontWeight: 700, textDecoration: 'underline', whiteSpace: 'nowrap' }}
+                >
+                  Open Hyper3D Workspace
+                </a>
+              </div>
+
+              {castleUrlFeedback && (
+                <div style={{ fontSize: '11px', color: '#fca5a5', background: 'rgba(153, 27, 27, 0.35)', border: '1px solid rgba(248, 113, 113, 0.45)', borderRadius: '6px', padding: '6px 8px' }}>
+                  {castleUrlFeedback}
+                </div>
+              )}
+            </div>
+          )}
+
+          {(onUploadCavalryGlb || onImportCavalryGlbUrl) && (
+            <div
+              style={{
+                padding: '10px 12px',
+                borderRadius: '8px',
+                background: 'rgba(11,23,44,0.92)',
+                border: '1px solid rgba(52,211,153,0.34)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '8px',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <div>
+                  <div style={{ fontSize: '11px', color: '#94a3b8' }}>GATE CAVALRY 3D MODEL (.GLB) · WORLD &amp; KINGDOM</div>
+                  <div style={{ font: "700 12.5px 'Plus Jakarta Sans', sans-serif", color: '#a7f3d0' }}>
+                    {cavalryModelStatus?.source === 'custom'
+                      ? `Uploaded GLB: ${cavalryModelStatus.fileName || 'custom.glb'}`
+                      : cavalryModelStatus?.source === 'local'
+                        ? 'Local Asset: cavalry_guard.glb'
+                        : 'Procedural Thakuri Gate Cavalry (Default)'}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                  <input
+                    ref={cavalryGlbInputRef}
+                    type="file"
+                    accept=".glb,.gltf"
+                    style={{ display: 'none' }}
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!file || !onUploadCavalryGlb) return;
+                      setCavalryUrlFeedback(null);
+                      setIsUpdatingCavalryGlb(true);
+                      try {
+                        await onUploadCavalryGlb(file);
+                      } catch (err) {
+                        setCavalryUrlFeedback(err instanceof Error ? err.message : 'Failed to load cavalry GLB.');
+                      } finally {
+                        setIsUpdatingCavalryGlb(false);
+                      }
+                    }}
+                  />
+                  {onUploadCavalryGlb && (
+                    <button
+                      type="button"
+                      disabled={isUpdatingCavalryGlb}
+                      onClick={() => cavalryGlbInputRef.current?.click()}
+                      style={{
+                        padding: '6px 11px',
+                        borderRadius: '7px',
+                        background: 'linear-gradient(180deg, #059669, #065f46)',
+                        borderTop: '1px solid #6ee7b7',
+                        borderBottom: '2.5px solid #064e3b',
+                        color: '#fff',
+                        font: "800 12px 'Barlow Condensed'",
+                        cursor: isUpdatingCavalryGlb ? 'wait' : 'pointer',
+                      }}
+                    >
+                      {isUpdatingCavalryGlb ? 'LOADING...' : 'UPLOAD CAVALRY .GLB'}
+                    </button>
+                  )}
+                  {cavalryModelStatus?.source === 'custom' && onResetCavalryGlb && (
+                    <button
+                      type="button"
+                      disabled={isUpdatingCavalryGlb}
+                      onClick={async () => {
+                        setCavalryUrlFeedback(null);
+                        setIsUpdatingCavalryGlb(true);
+                        try {
+                          await onResetCavalryGlb();
+                        } finally {
+                          setIsUpdatingCavalryGlb(false);
+                        }
+                      }}
+                      style={{
+                        padding: '6px 11px',
+                        borderRadius: '7px',
+                        background: 'linear-gradient(180deg, #475569, #334155)',
+                        borderTop: '1px solid #94a3b8',
+                        borderBottom: '2.5px solid #1e293b',
+                        color: '#f8fafc',
+                        font: "800 12px 'Barlow Condensed'",
+                        cursor: isUpdatingCavalryGlb ? 'wait' : 'pointer',
+                      }}
+                    >
+                      RESET DEFAULT
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {onImportCavalryGlbUrl && (
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!cavalryUrlDraft.trim() || isUpdatingCavalryGlb) return;
+                    setCavalryUrlFeedback(null);
+                    setIsUpdatingCavalryGlb(true);
+                    try {
+                      await onImportCavalryGlbUrl(cavalryUrlDraft);
+                      setCavalryUrlDraft('');
+                    } catch (err) {
+                      setCavalryUrlFeedback(err instanceof Error ? err.message : 'Unable to import cavalry model URL.');
+                    } finally {
+                      setIsUpdatingCavalryGlb(false);
+                    }
+                  }}
+                  style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}
+                >
+                  <input
+                    type="url"
+                    value={cavalryUrlDraft}
+                    onChange={(e) => setCavalryUrlDraft(e.target.value)}
+                    placeholder="Paste direct https://.../*.glb cavalry download URL"
+                    style={{
+                      flex: 1,
+                      minWidth: '180px',
+                      padding: '6px 9px',
+                      borderRadius: '6px',
+                      background: 'rgba(15, 23, 42, 0.95)',
+                      border: '1px solid rgba(52, 211, 153, 0.35)',
+                      color: '#f8fafc',
+                      fontSize: '11.5px',
+                    }}
+                  />
+                  <button
+                    type="submit"
+                    disabled={isUpdatingCavalryGlb || !cavalryUrlDraft.trim()}
+                    style={{
+                      padding: '6px 10px',
+                      borderRadius: '6px',
+                      background: 'linear-gradient(180deg, #0284c7, #0369a1)',
+                      border: '1px solid #38bdf8',
+                      color: '#f0f9ff',
+                      font: "800 11.5px 'Barlow Condensed'",
+                      cursor: isUpdatingCavalryGlb || !cavalryUrlDraft.trim() ? 'not-allowed' : 'pointer',
+                      opacity: isUpdatingCavalryGlb || !cavalryUrlDraft.trim() ? 0.6 : 1,
+                    }}
+                  >
+                    APPLY URL
+                  </button>
+                </form>
+              )}
+
+              <div style={{ fontSize: '10.5px', color: '#94a3b8', lineHeight: 1.35 }}>
+                To replace the 3D cavalry character in project files, save your model as{' '}
+                <code style={{ color: '#6ee7b7' }}>public/assets/models/cavalry_guard.glb</code> (or upload a{' '}
+                <strong style={{ color: '#e2e8f0' }}>.glb / .gltf</strong> above).
+              </div>
+
+              {cavalryUrlFeedback && (
+                <div style={{ fontSize: '11px', color: '#fca5a5', background: 'rgba(153, 27, 27, 0.35)', border: '1px solid rgba(248, 113, 113, 0.45)', borderRadius: '6px', padding: '6px 8px' }}>
+                  {cavalryUrlFeedback}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       );
     }
@@ -829,17 +1257,29 @@ export const CommanderProfileModal: React.FC<CommanderProfileModalProps> = ({
           </div>
           {[
             {
-              label: 'Realm Battlefield Audio Alerts',
+              label: 'Background Music (Strings, Flutes & War Drums)',
+              active: audioSettings.musicEnabled,
+              toggle: () => {
+                const next = soundEngine.toggleMusicEnabled();
+                onShowToast?.(next ? 'Background music ON' : 'Background music OFF');
+              },
+            },
+            {
+              label: 'Button Touch, Bird Flight & Monster SFX',
+              active: audioSettings.sfxEnabled,
+              toggle: () => {
+                const next = !audioSettings.sfxEnabled;
+                soundEngine.setSfxEnabled(next);
+                onShowToast?.(next ? 'Button & wildlife SFX ON' : 'Button & wildlife SFX OFF');
+              },
+            },
+            {
+              label: 'Master Realm Audio Output',
               active: soundEnabled,
               toggle: () => {
-                const next = !soundEnabled;
-                setSoundEnabled(next);
-                try {
-                  localStorage.setItem('himalayan_sfx_enabled', String(next));
-                } catch {
-                  // Ignore
-                }
-                onShowToast?.(next ? 'Audio alerts enabled' : 'Audio alerts muted');
+                const nextEnabled = !soundEnabled;
+                soundEngine.setMuted(!nextEnabled);
+                onShowToast?.(nextEnabled ? 'Realm audio enabled' : 'Realm audio muted');
               },
             },
             {

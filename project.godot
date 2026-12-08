@@ -1,0 +1,39 @@
+; Engine configuration file.
+; It's best edited using the editor UI and not directly,
+; since the parameters that go here are not all obvious.
+;
+; Format:
+;   [section] ; section goes between []
+;   param=value ; assign values to parameters
+
+config_version=5
+
+[application]
+
+config/name="Empire of the Rising Towers"
+config/description="UNITE THE KINGDOM · BY NEPGAME — Isometric 3D medieval kingdom strategy across the Himalayas (Himalayan Realms)."
+config/version="1.0.7"
+run/main_scene="res://godot/scenes/Main.tscn"
+config/features=PackedStringArray("4.3", "GL Compatibility")
+boot_splash/bg_color=Color(0.0392157, 0.054902, 0.0784314, 1)
+boot_splash/image="res://public/boot-crest.png"
+config/icon="res://public/pwa-512x512.png"
+
+[autoload]
+
+GameState="*res://godot/scripts/GameState.gd"
+
+[display]
+
+window/size/viewport_width=1280
+window/size/viewport_height=720
+window/stretch/mode="canvas_items"
+window/stretch/aspect="expand"
+window/handheld/orientation=0
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+textures/vram_compression/import_etc2_astc=true
+environment/defaults/default_clear_color=Color(0.04, 0.06, 0.09, 1)

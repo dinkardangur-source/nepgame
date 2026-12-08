@@ -9,6 +9,8 @@ These assets were generated for this project and can be loaded with Three.js GLT
 - gold_seam.glb — gold deposit
 - magar_infantry.glb — static Magar-inspired infantry concept with khukuri and round shield
 - mountain_horse.glb — static mountain horse concept
+- my_castle_rodin.glb (optional drop-in) — custom Hyper3D Rodin My Castle GLB automatically loaded for My Castle on the mainland (can also be uploaded at runtime in the Commander Profile -> Kingdom tab)
+- cavalry_guard.glb (optional drop-in) — custom mounted 3D Cavalry Gate Guard GLB automatically loaded for all castle gate cavalry guards on the World Map and Inside Kingdom (can also be uploaded at runtime in Commander Profile -> Kingdom tab or when inspecting a Gate Cavalry guard)
 
 Current game behavior:
 - Environment and resource GLBs are loaded automatically; procedural placeholders remain visible if a model fails to load.

@@ -177,7 +177,7 @@ export type EntityAction = 'attack' | 'rally' | 'scout' | 'mine' | 'garrison' | 
 export interface WorldEntity {
   id: string;
   name: string;
-  category: 'building' | 'monster' | 'resource';
+  category: 'building' | 'monster' | 'resource' | 'unit';
   type: string;
   subtype: string;
   level: number;

@@ -43,7 +43,9 @@ import {
 import { MonsterPortrait } from './MonsterPortrait';
 import { HeroPortrait } from './HeroPortrait';
 import { MagarChartSprite } from './MagarChartSprite';
+import { MagarInfantryPreview } from './MagarInfantryPreview';
 import { SimCountdownText, SimProgressFill } from '../game/simClockStore';
+import type { Asset3DStatusMap } from '../services/customCastleModelStore';
 
 export type CommandHubTab =
   | 'resources'
@@ -137,6 +139,8 @@ interface CommandHubDrawerProps {
   onPromoteHeroStar?: (heroId: string) => void;
   onApplyTrainingSpeedup?: (queueId: string, minutes: number) => void;
   onShowToast?: (msg: string) => void;
+  cavalryModelStatus?: { source: 'custom' | 'local' | 'procedural'; fileName?: string };
+  asset3DStatusMap?: Asset3DStatusMap;
 }
 
 const TAB_DEFS: Array<{ id: CommandHubTab; label: string; short: string }> = [
@@ -227,6 +231,8 @@ export const CommandHubDrawer: React.FC<CommandHubDrawerProps> = ({
   onPromoteHeroStar,
   onApplyTrainingSpeedup,
   onShowToast,
+  cavalryModelStatus,
+  asset3DStatusMap,
 }) => {
   const [resFilter, setResFilter] = useState<'all' | ResourceKind>('all');
   const [trainClass, setTrainClass] = useState<TroopClassId>('infantry');
@@ -1100,26 +1106,18 @@ export const CommandHubDrawer: React.FC<CommandHubDrawerProps> = ({
                   return (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', fontSize: '11.5px', fontVariantNumeric: 'tabular-nums' }}>
                       {magarSpec && magarRanks && magarMults && (
+                        <>
                         <div
                           style={{
                             display: 'flex',
                             alignItems: 'center',
                             gap: '10px',
-                            padding: '8px',
+                            padding: '8px 10px',
                             borderRadius: '7px',
                             background: 'rgba(2, 6, 23, 0.58)',
                             border: `1px solid ${magarSpec.rarityColor}44`,
                           }}
                         >
-                          <div style={{ width: '64px', flexShrink: 0 }}>
-                            <MagarChartSprite
-                              level={trainLevel}
-                              part="warrior"
-                              alt={`Magar Lv.${trainLevel} ${magarSpec.tierName}`}
-                              height={76}
-                              accentColor={magarSpec.rarityColor}
-                            />
-                          </div>
                           <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: '2px' }}>
                             <div style={{ font: "800 13px 'Barlow Condensed', sans-serif", color: magarSpec.rarityColor }}>
                               Lv.{trainLevel} {magarSpec.tierName.toUpperCase()} · GEAR FORGE +{magarRanks.weapon + magarRanks.shield + magarRanks.armor}/{MAX_INFANTRY_GEAR_RANK * 3}
@@ -1152,7 +1150,26 @@ export const CommandHubDrawer: React.FC<CommandHubDrawerProps> = ({
                             Forge Gear →
                           </button>
                         </div>
+                        <MagarInfantryPreview
+                          unitClass="infantry"
+                          accentColor={magarSpec.rarityColor}
+                          tierLabel={`LV.${trainLevel} ${magarSpec.tierName.toUpperCase()}`}
+                          compact
+                          assetStatus={asset3DStatusMap?.infantry}
+                        />
+                        </>
                       )}
+                      {!magarSpec &&
+                        (trainClass === 'archer' || trainClass === 'cavalry') && (
+                          <MagarInfantryPreview
+                            unitClass={trainClass}
+                            accentColor={trainClass === 'archer' ? '#38bdf8' : '#fb923c'}
+                            tierLabel={`LV.${trainLevel} ${cfg.name.toUpperCase()}`}
+                            compact
+                            cavalryModelStatus={cavalryModelStatus}
+                            assetStatus={asset3DStatusMap?.[trainClass]}
+                          />
+                        )}
                       <div style={{ color: '#94a3b8' }}>
                         {cfg.roleSummary}
                       </div>
@@ -1516,6 +1533,14 @@ export const CommandHubDrawer: React.FC<CommandHubDrawerProps> = ({
                   </div>
                 </div>
 
+                {/* Live Interactive 3D Magar Infantry Stage */}
+                <MagarInfantryPreview
+                  unitClass="infantry"
+                  accentColor={MAGAR_PROGRESSION_SPECS[selectedMagarTier].rarityColor}
+                  tierLabel={`LV.${selectedMagarTier} ${MAGAR_PROGRESSION_SPECS[selectedMagarTier].tierName.toUpperCase()}`}
+                  assetStatus={asset3DStatusMap?.infantry}
+                />
+
                 {/* 5-Column Tier Selector with Cropped Warriors */}
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(110px, 1fr))', gap: '8px', overflowX: 'auto' }}>
                   {TROOP_LEVELS.map((lv) => {
@@ -1766,6 +1791,18 @@ export const CommandHubDrawer: React.FC<CommandHubDrawerProps> = ({
                       </div>
                     </div>
                     <div style={{ fontSize: '11px', color: '#94a3b8', marginBottom: '6px' }}>{tCfg.roleSummary}</div>
+                    {(cls === 'archer' || cls === 'cavalry') && (
+                      <div style={{ marginBottom: '8px' }}>
+                        <MagarInfantryPreview
+                          unitClass={cls}
+                          accentColor={cls === 'archer' ? '#38bdf8' : '#fb923c'}
+                          tierLabel={tCfg.name.toUpperCase()}
+                          compact
+                          cavalryModelStatus={cavalryModelStatus}
+                          assetStatus={asset3DStatusMap?.[cls]}
+                        />
+                      </div>
+                    )}
                     <div style={{ overflowX: 'auto' }}>
                       <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '11.5px', fontVariantNumeric: 'tabular-nums' }}>
                         <thead>
@@ -2052,7 +2089,15 @@ export const CommandHubDrawer: React.FC<CommandHubDrawerProps> = ({
                         <SimProgressFill
                           startedAt={march.phaseStartedAt}
                           completesAt={targetMs}
-                          background={march.status === 'gathering' ? '#34d399' : march.status === 'returning' ? '#facc15' : '#38bdf8'}
+                          background={
+                            march.status === 'gathering'
+                              ? '#34d399'
+                              : march.status === 'attacking'
+                                ? '#ef4444'
+                                : march.status === 'returning'
+                                  ? '#facc15'
+                                  : '#38bdf8'
+                          }
                         />
                       </div>
                     </div>

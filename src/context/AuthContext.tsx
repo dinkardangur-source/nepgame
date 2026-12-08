@@ -8,7 +8,7 @@ import React, {
   useState,
 } from 'react';
 import { User, onAuthStateChanged } from 'firebase/auth';
-import { auth } from '../firebase';
+import { auth, extractReadableFirestoreError, isTransientFirestoreUnavailableError } from '../firebase';
 import {
   PrivateAccount,
   PlayerProfile,
@@ -204,8 +204,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           })
           .catch((err) => {
             if (!active) return;
-            if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-            setAuthSyncError(err instanceof Error ? err.message : 'Unable to load kingdom profile.');
+            if ((typeof navigator !== 'undefined' && !navigator.onLine) || isTransientFirestoreUnavailableError(err)) {
+              return;
+            }
+            setAuthSyncError(extractReadableFirestoreError(err, 'Unable to load kingdom profile.'));
           });
       }
     });

@@ -30,7 +30,27 @@ import {
   saveKingdomProgressToCloud,
 } from '../services/playerAuthService';
 import { offlineSyncService } from '../services/offlineSyncService';
+import { extractReadableFirestoreError } from '../firebase';
 import { useBatteryPowerSave } from '../hooks/useBatteryPowerSave';
+import { soundEngine } from '../game/SoundEngine';
+import {
+  ASSET_3D_SLOT_MAP,
+  Asset3DCategory,
+  Asset3DStatusMap,
+  Custom3DModelSlotId,
+  clearCustomAssetGlb,
+  clearCustomCastleGlb,
+  clearCustomCavalryGlb,
+  getCustomCastleGlbMeta,
+  getCustomCavalryGlbMeta,
+  loadAllCustomAssetRecords,
+  saveCustomAssetGlb,
+  saveCustomAssetGlbFromUrl,
+  saveCustomCastleGlb,
+  saveCustomCastleGlbFromUrl,
+  saveCustomCavalryGlb,
+  saveCustomCavalryGlbFromUrl,
+} from '../services/customCastleModelStore';
 
 const InsideKingdomView = lazy(() =>
   import('./InsideKingdomView').then((m) => ({ default: m.InsideKingdomView }))
@@ -40,6 +60,9 @@ const StrategicWorldMapModal = lazy(() =>
 );
 const CommandHubDrawer = lazy(() =>
   import('./CommandHubDrawer').then((m) => ({ default: m.CommandHubDrawer }))
+);
+const Asset3DStudioModal = lazy(() =>
+  import('./Asset3DStudioModal').then((m) => ({ default: m.Asset3DStudioModal }))
 );
 import {
   ActiveMarch,
@@ -416,6 +439,18 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
     return map;
   });
   const [isStrategicWorldMapOpen, setIsStrategicWorldMapOpen] = useState<boolean>(false);
+  const [myCastleModelStatus, setMyCastleModelStatus] = useState<{
+    source: 'custom' | 'local' | 'procedural';
+    fileName?: string;
+  }>({ source: 'procedural' });
+  const [cavalryModelStatus, setCavalryModelStatus] = useState<{
+    source: 'custom' | 'local' | 'procedural';
+    fileName?: string;
+  }>({ source: 'procedural' });
+  const [asset3DStatusMap, setAsset3DStatusMap] = useState<Asset3DStatusMap>({});
+  const [isAssetStudioOpen, setIsAssetStudioOpen] = useState<boolean>(false);
+  const [assetStudioCategory, setAssetStudioCategory] = useState<Asset3DCategory | 'all'>('all');
+  const [assetStudioSlotId, setAssetStudioSlotId] = useState<Custom3DModelSlotId | null>(null);
   const [worldTimeOfDay, setWorldTimeOfDay] = useState<'day' | 'dusk' | 'night'>('day');
   const [powerSaveMode, setPowerSaveMode] = useState<boolean>(() => {
     try {
@@ -437,10 +472,10 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
     x: 1600,
     y: 10.0,
     z: 1568,
-    zoom: 0.27,
+    zoom: 0.5016,
     yaw: Math.PI / 4,
     minZoom: 0.135,
-    maxZoom: 0.27,
+    maxZoom: 4.0,
   });
 
   const [selectedEntity, setSelectedEntity] = useState<WorldEntity | null>(null);
@@ -590,7 +625,7 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
       offlineSyncService.markSyncSucceeded(uid, false);
       return true;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to sync kingdom progress.';
+      const msg = extractReadableFirestoreError(err, 'Unable to sync kingdom progress.');
       offlineSyncService.markSyncFailed(uid, msg);
       return false;
     }
@@ -904,6 +939,240 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
     }
   }, [viewMode, showToast]);
 
+  const handleUploadMyCastleGlb = useCallback(
+    async (file: File) => {
+      try {
+        await saveCustomCastleGlb(file);
+        if (worldMapRef.current) {
+          const nextStatus = await worldMapRef.current.reloadMyCastleGlbModel();
+          setMyCastleModelStatus(nextStatus);
+        } else {
+          setMyCastleModelStatus({ source: 'custom', fileName: file.name });
+        }
+        showToast(`🏰 All Mainland Castles 3D model updated (${file.name}).`);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to load custom GLB model.';
+        showToast(`⚠️ ${msg}`);
+        throw err;
+      }
+    },
+    [showToast]
+  );
+
+  const handleImportMyCastleGlbUrl = useCallback(
+    async (url: string) => {
+      try {
+        const meta = await saveCustomCastleGlbFromUrl(url);
+        if (worldMapRef.current) {
+          const nextStatus = await worldMapRef.current.reloadMyCastleGlbModel();
+          setMyCastleModelStatus(nextStatus);
+        } else {
+          setMyCastleModelStatus({ source: 'custom', fileName: meta.fileName });
+        }
+        showToast(`🏰 All Mainland Castles 3D model imported (${meta.fileName}).`);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to import custom GLB URL.';
+        showToast(`⚠️ ${msg}`);
+        throw err;
+      }
+    },
+    [showToast]
+  );
+
+  const handleResetMyCastleGlb = useCallback(async () => {
+    try {
+      await clearCustomCastleGlb();
+      if (worldMapRef.current) {
+        const nextStatus = await worldMapRef.current.reloadMyCastleGlbModel();
+        setMyCastleModelStatus(nextStatus);
+      } else {
+        setMyCastleModelStatus({ source: 'procedural' });
+      }
+      showToast('🏰 All Mainland Castles reset to default 3D models.');
+    } catch {
+      showToast('⚠️ Unable to reset custom castle model.');
+    }
+  }, [showToast]);
+
+  const handleUploadCavalryGlb = useCallback(
+    async (file: File) => {
+      try {
+        await saveCustomCavalryGlb(file);
+        if (worldMapRef.current) {
+          const nextStatus = await worldMapRef.current.reloadCavalryGlbModel();
+          setCavalryModelStatus(nextStatus);
+          setAsset3DStatusMap((prev) => ({ ...prev, cavalry: nextStatus }));
+        } else {
+          const nextStatus = { source: 'custom' as const, fileName: file.name };
+          setCavalryModelStatus(nextStatus);
+          setAsset3DStatusMap((prev) => ({ ...prev, cavalry: nextStatus }));
+        }
+        showToast(`🐴 Gate Cavalry 3D model updated (${file.name}).`);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to load custom cavalry GLB model.';
+        showToast(`⚠️ ${msg}`);
+        throw err;
+      }
+    },
+    [showToast]
+  );
+
+  const handleImportCavalryGlbUrl = useCallback(
+    async (url: string) => {
+      try {
+        const meta = await saveCustomCavalryGlbFromUrl(url);
+        if (worldMapRef.current) {
+          const nextStatus = await worldMapRef.current.reloadCavalryGlbModel();
+          setCavalryModelStatus(nextStatus);
+          setAsset3DStatusMap((prev) => ({ ...prev, cavalry: nextStatus }));
+        } else {
+          const nextStatus = { source: 'custom' as const, fileName: meta.fileName };
+          setCavalryModelStatus(nextStatus);
+          setAsset3DStatusMap((prev) => ({ ...prev, cavalry: nextStatus }));
+        }
+        showToast(`🐴 Gate Cavalry 3D model imported (${meta.fileName}).`);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to import custom cavalry GLB URL.';
+        showToast(`⚠️ ${msg}`);
+        throw err;
+      }
+    },
+    [showToast]
+  );
+
+  const handleResetCavalryGlb = useCallback(async () => {
+    try {
+      await clearCustomCavalryGlb();
+      if (worldMapRef.current) {
+        const nextStatus = await worldMapRef.current.reloadCavalryGlbModel();
+        setCavalryModelStatus(nextStatus);
+        setAsset3DStatusMap((prev) => ({ ...prev, cavalry: nextStatus }));
+      } else {
+        const nextStatus = { source: 'procedural' as const };
+        setCavalryModelStatus(nextStatus);
+        setAsset3DStatusMap((prev) => ({ ...prev, cavalry: nextStatus }));
+      }
+      showToast('🐴 Gate Cavalry reset to default 3D warriors.');
+    } catch {
+      showToast('⚠️ Unable to reset custom cavalry model.');
+    }
+  }, [showToast]);
+
+  const handleUploadAsset3DGlb = useCallback(
+    async (slotId: Custom3DModelSlotId, file: File) => {
+      try {
+        const label = ASSET_3D_SLOT_MAP[slotId].label;
+        if (worldMapRef.current) {
+          const nextStatus = await worldMapRef.current.uploadCustomAssetGlb(slotId, file);
+          setAsset3DStatusMap((prev) => ({ ...prev, [slotId]: nextStatus }));
+          if (slotId === 'cavalry') setCavalryModelStatus(nextStatus);
+        } else {
+          await saveCustomAssetGlb(slotId, file);
+          const nextStatus = { source: 'custom' as const, fileName: file.name };
+          setAsset3DStatusMap((prev) => ({ ...prev, [slotId]: nextStatus }));
+          if (slotId === 'cavalry') setCavalryModelStatus(nextStatus);
+        }
+        showToast(`3D Model updated for ${label} (${file.name}).`);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to load custom 3D GLB model.';
+        showToast(`⚠️ ${msg}`);
+        throw err;
+      }
+    },
+    [showToast]
+  );
+
+  const handleImportAsset3DGlbUrl = useCallback(
+    async (slotId: Custom3DModelSlotId, url: string) => {
+      try {
+        const label = ASSET_3D_SLOT_MAP[slotId].label;
+        if (worldMapRef.current) {
+          const nextStatus = await worldMapRef.current.importCustomAssetGlbUrl(slotId, url);
+          setAsset3DStatusMap((prev) => ({ ...prev, [slotId]: nextStatus }));
+          if (slotId === 'cavalry') setCavalryModelStatus(nextStatus);
+        } else {
+          const meta = await saveCustomAssetGlbFromUrl(slotId, url);
+          const nextStatus = { source: 'custom' as const, fileName: meta.fileName };
+          setAsset3DStatusMap((prev) => ({ ...prev, [slotId]: nextStatus }));
+          if (slotId === 'cavalry') setCavalryModelStatus(nextStatus);
+        }
+        showToast(`3D Model imported for ${label}.`);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to import custom 3D GLB URL.';
+        showToast(`⚠️ ${msg}`);
+        throw err;
+      }
+    },
+    [showToast]
+  );
+
+  const handleResetAsset3DGlb = useCallback(
+    async (slotId: Custom3DModelSlotId) => {
+      try {
+        const label = ASSET_3D_SLOT_MAP[slotId].label;
+        if (worldMapRef.current) {
+          const nextStatus = await worldMapRef.current.resetCustomAssetGlb(slotId);
+          setAsset3DStatusMap((prev) => ({ ...prev, [slotId]: nextStatus }));
+          if (slotId === 'cavalry') setCavalryModelStatus(nextStatus);
+        } else {
+          await clearCustomAssetGlb(slotId);
+          const nextStatus = { source: 'procedural' as const };
+          setAsset3DStatusMap((prev) => ({ ...prev, [slotId]: nextStatus }));
+          if (slotId === 'cavalry') setCavalryModelStatus(nextStatus);
+        }
+        showToast(`Reset ${label} to built-in 3D model.`);
+      } catch {
+        showToast('⚠️ Unable to reset custom 3D model.');
+      }
+    },
+    [showToast]
+  );
+
+  const handleOpenAssetStudio = useCallback(
+    (category: Asset3DCategory | 'all' = 'all', slotId: Custom3DModelSlotId | null = null) => {
+      setAssetStudioCategory(category);
+      setAssetStudioSlotId(slotId);
+      setIsAssetStudioOpen(true);
+    },
+    []
+  );
+
+  useEffect(() => {
+    let active = true;
+    void getCustomCastleGlbMeta().then((meta) => {
+      if (active && meta) {
+        setMyCastleModelStatus({ source: 'custom', fileName: meta.fileName });
+      }
+    });
+    void getCustomCavalryGlbMeta().then((meta) => {
+      if (active && meta) {
+        setCavalryModelStatus({ source: 'custom', fileName: meta.fileName });
+      }
+    });
+    void loadAllCustomAssetRecords().then((recs) => {
+      if (!active) return;
+      const initialMap: Asset3DStatusMap = {};
+      for (const [k, rec] of Object.entries(recs)) {
+        if (rec) {
+          initialMap[k as Custom3DModelSlotId] = { source: 'custom', fileName: rec.fileName };
+        }
+      }
+      setAsset3DStatusMap((prev) => ({ ...initialMap, ...prev }));
+    });
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      setIsStrategicWorldMapOpen(false);
+      setIsHubOpen(false);
+      setIsAssetStudioOpen(false);
+      worldMapRef.current?.clearSelection();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      active = false;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, []);
+
   const handleAutoEnablePowerSaveForLowBattery = useCallback(
     (batteryPct: number) => {
       setPowerSaveMode(true);
@@ -979,6 +1248,7 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
         ...prev,
         [type]: prev[type] + amount,
       }));
+      soundEngine.playPlunderDeposit();
       showToast(`📦 Collected +${amount.toLocaleString()} ${type.toUpperCase()} from ${buildingName}!`);
     },
     [showToast]
@@ -998,6 +1268,7 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
         ...prev,
         [resourceType]: (prev[resourceType as keyof PlayerResources] || 0) + amount,
       }));
+      soundEngine.playPlunderDeposit();
       showToast(`📦 +${amount.toLocaleString()} ${resourceType.toUpperCase()} deposited into My Castle Vault!`);
     },
     [showToast]
@@ -1010,6 +1281,7 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
         gold: prev.gold + 600,
         gems: prev.gems + 35,
       }));
+      soundEngine.playCombatOutcome(true);
       showToast(`💀 VICTORY! ${monster.name} defeated! +600 Gold and +35 Gems secured!`);
     },
     [showToast]
@@ -1103,6 +1375,7 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
         gold: prev.gold + (entity.subtype === 'congress' ? 5000 : 1500),
         gems: prev.gems + (entity.subtype === 'congress' ? 300 : 80),
       }));
+      soundEngine.playRallyHorn();
       showToast(`👑 CONQUERED! ${entity.name} claimed for [${playerAlliance.tag}] ${playerAlliance.alias} (${buffLabel})!`);
       if (
         entity.type === 'shrine_c' ||
@@ -1128,6 +1401,7 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
         gold: prev.gold + 2500,
         gems: prev.gems + 120,
       }));
+      soundEngine.playCombatOutcome(true);
       showToast(`🔥 PLUNDERED! ${castleEntity.name} fallen! +2,500 Gold, +120 Gems & War Spoils seized!`);
     },
     [showToast]
@@ -1165,10 +1439,16 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
       }
       worldMapRef.current.dispatchTroops(target, action);
       if (action === 'scout') {
+        soundEngine.playScoutFalcon();
         showToast(`🦅 Falcon scout recon mission complete for ${target.name}!`);
       } else if (action === 'upgrade') {
+        soundEngine.playBuildQueue();
         showToast(`🔨 Imperial architects scheduled upgrades for ${target.name}!`);
-      } else if (action === 'attack' || action === 'rally') {
+      } else if (action === 'rally') {
+        soundEngine.playRallyHorn();
+        showToast(`⚔️ Vanguard battalion dispatched toward ${target.name}!`);
+      } else if (action === 'attack') {
+        soundEngine.playAttackDispatch();
         showToast(`⚔️ Vanguard battalion dispatched toward ${target.name}!`);
       }
     },
@@ -1224,10 +1504,13 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
       if (action === 'scout' || action === 'upgrade' || target.type === 'alliance_castle' || target.type === 'my_castle') {
         worldMapRef.current?.dispatchTroops(target, action);
         if (action === 'scout') {
+          soundEngine.playScoutFalcon();
           showToast(`🦅 Recon scouts dispatched to ${target.name}.`);
         } else if (action === 'upgrade') {
+          soundEngine.playBuildQueue();
           showToast(`🔨 Imperial upgrade ordered for ${target.name}.`);
         } else {
+          soundEngine.playMarchDispatch();
           showToast(`🛡️ Reinforcement command sent to ${target.name}.`);
         }
         return true;
@@ -1332,6 +1615,7 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
           lastTickAt: now,
         };
         setActiveMarches((prev) => [...prev, march]);
+        soundEngine.playMarchDispatch();
         worldMapRef.current?.insideKingdom3D?.dispatchTrainedTroops(8, metrics.totalCount);
         showToast(
           `⛏️ ${heroLabel}${metrics.totalCount.toLocaleString()} troops marching to ${target.name} (${timing.distanceTiles} tiles · ${timing.formulaMinutes}m)`
@@ -1372,6 +1656,11 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
           lastTickAt: now,
         };
         setActiveMarches((prev) => [...prev, march]);
+        if (action === 'rally') {
+          soundEngine.playRallyHorn();
+        } else {
+          soundEngine.playAttackDispatch();
+        }
         worldMapRef.current?.insideKingdom3D?.dispatchTrainedTroops(8, metrics.totalCount);
         showToast(
           `🔥 ${heroLabel}${metrics.totalCount.toLocaleString()} troops (${metrics.totalPower.toLocaleString()} PWR) marching to besiege ${target.name}!`
@@ -1460,6 +1749,11 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
             lastTickAt: now,
           };
           setActiveMarches((prev) => [...prev, march]);
+          if (isRally) {
+            soundEngine.playRallyHorn();
+          } else {
+            soundEngine.playAttackDispatch();
+          }
           worldMapRef.current?.insideKingdom3D?.dispatchTrainedTroops(8, metrics.totalCount);
           showToast(
             isRally
@@ -1534,6 +1828,7 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
           lastTickAt: now,
         };
         setActiveMarches((prev) => [...prev, march]);
+        soundEngine.playMarchDispatch();
         showToast(`🛡️ ${heroLabel}${metrics.totalCount.toLocaleString()} garrison troops marching to reinforce ${target.name}!`);
         return true;
       }
@@ -1577,6 +1872,7 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
           return {
             ...m,
             status: 'returning',
+            combatPlan: undefined,
             carriedAmount: Math.round(m.carriedAmount),
             phaseStartedAt: now,
             phaseDurationMs: returnDuration,
@@ -1584,6 +1880,7 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
           };
         })
       );
+      soundEngine.playRecallHorn();
       showToast('↩️ Recalled expedition back to My Castle with carried resources.');
     },
     [balanceConfig, getMyCastlePosition, showToast]
@@ -1631,6 +1928,7 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
         completesAt: now + durationMs,
       };
       setTrainingQueue((prev) => [...prev, item]);
+      soundEngine.playTrainTroops(false);
       worldMapRef.current?.dispatchTrainedTroopsFromGate(8, count);
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
         offlineSyncService.queueOfflineActionLabel(uid, `Trained ${count} ${balanceConfig.troops[classId].name}`);
@@ -1654,6 +1952,7 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
       setTroopInventory((prev) =>
         mergeStacksIntoInventory(prev, [{ classId: target.classId, level: target.level, count: target.count }])
       );
+      soundEngine.playTrainTroops(true);
       worldMapRef.current?.dispatchTrainedTroopsFromGate(8, target.count);
       showToast(
         `⚡ Instant muster complete: +${target.count.toLocaleString()} ${balanceConfig.troops[target.classId].name} Lv.${target.level}!`
@@ -2321,6 +2620,7 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
       };
 
       setBuildingQueue((prev) => [...prev, job]);
+      soundEngine.playBuildQueue();
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
         offlineSyncService.queueOfflineActionLabel(uid, `Queued ${tpl.baseName}`);
       }
@@ -2380,6 +2680,7 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
       }
 
       worldMapRef.current.constructInsideBuilding(job.category, job.plotId);
+      soundEngine.playBuildComplete();
       const now = Date.now();
       setBuildingQueue((prev) => {
         const next = prev.filter((q) => q.id !== jobId);
@@ -2403,6 +2704,30 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
     const queuedIds = buildingQueue.slice(1).map((q) => q.plotId);
     worldMapRef.current?.syncInsideConstructionPlots(activeId, queuedIds);
   }, [buildingQueue, kingdomState, viewMode]);
+
+  // Sync orchestral mood (Kingdom courtyard vs World battlefield) and active march/mining loops
+  useEffect(() => {
+    soundEngine.setSceneMood(viewMode);
+  }, [viewMode]);
+
+  useEffect(() => {
+    let marchingCount = 0;
+    let miningCount = 0;
+    for (const m of activeMarches) {
+      if (m.status === 'gathering') {
+        miningCount++;
+      } else if (m.status === 'marching' || m.status === 'returning') {
+        marchingCount++;
+      }
+    }
+    soundEngine.updateActiveLoops({ marchingCount, miningCount });
+  }, [activeMarches]);
+
+  useEffect(() => {
+    return () => {
+      soundEngine.updateActiveLoops({ marchingCount: 0, miningCount: 0 });
+    };
+  }, []);
 
   // ============================================================================
   // MASTER REAL-TIME SIMULATION LOOP (250ms tick)
@@ -2439,6 +2764,7 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
             )
           );
           const totalDone = done.reduce((s, d) => s + d.count, 0);
+          soundEngine.playTrainTroops(true);
           worldMapRef.current?.dispatchTrainedTroopsFromGate(8, totalDone);
           showToast(`⚔️ Training complete: +${totalDone.toLocaleString()} Nepalese troops ready in Barracks!`);
         }
@@ -2522,6 +2848,7 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
                   march.phaseStartedAt = now;
                   march.phaseDurationMs = gatherTiming.realSeconds * 1000;
                   march.lastTickAt = now;
+                  soundEngine.playMiningArrival();
                   worldMapRef.current?.triggerCombatVfxAtTarget(march.targetId, '⛏️ GATHERING', '#34d399');
                 }
                 remainingMarches.push(march);
@@ -2551,107 +2878,46 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
                   snap.infantryGear
                 );
 
-                monsterChanged = true;
-                if (battleRes.victory) {
-                  nextMonsters[march.targetId] = {
-                    currentHp: 0,
-                    maxHp: mCfg.hp,
-                    isDefeated: true,
-                    respawnAt: now + mCfg.respawnSeconds * 1000,
-                  };
-                  worldMapRef.current?.updateEntityLiveState(march.targetId, {
-                    health: 0,
-                    isDefeated: true,
-                    respawnAt: now + mCfg.respawnSeconds * 1000,
-                  });
-                  worldMapRef.current?.triggerCombatVfxAtTarget(
-                    march.targetId,
-                    `💀 VICTORY! +${mCfg.suggestedReward}`,
-                    '#fde047',
-                    true
-                  );
-                } else {
-                  nextMonsters[march.targetId] = {
-                    currentHp: battleRes.monsterRemainingHp,
-                    maxHp: mCfg.hp,
-                    isDefeated: false,
-                    respawnAt: null,
-                  };
-                  worldMapRef.current?.updateEntityLiveState(march.targetId, {
-                    health: battleRes.monsterRemainingHp,
-                    isDefeated: false,
-                  });
-                  worldMapRef.current?.triggerCombatVfxAtTarget(
-                    march.targetId,
-                    `💥 ${battleRes.monsterRemainingHp.toLocaleString()} HP LEFT`,
-                    '#f87171',
-                    true
-                  );
-                }
-
-                // Move wounded to Hospital
-                if (battleRes.woundedStacks.length > 0) {
-                  setWoundedInventory((prev) => mergeStacksIntoInventory(prev, battleRes.woundedStacks));
-                }
-
-                // Grant victory rewards + XP + rare equipment
-                if (battleRes.victory) {
-                  const r = battleRes.rewards;
-                  setResources((prev) => ({
-                    ...prev,
-                    food: prev.food + (r.food || 0),
-                    wood: prev.wood + (r.wood || 0),
-                    stone: prev.stone + (r.stone || 0),
-                    iron: prev.iron + (r.iron || 0),
-                    crystal: prev.crystal + (r.crystal || 0),
-                    gold: prev.gold + (r.gold || 0),
-                  }));
-                  setCommanderXp((xp) => xp + r.xp);
-                  const drop = r.equipmentDrop;
-                  if (drop) {
-                    setEquipmentBag((prev) => (prev.some((e) => e.id === drop.id) ? prev : [...prev, drop]));
-                  }
-                  showToast(
-                    `💀 ${march.targetName} defeated! +${r.xp} XP, +${r.crystal || 0} Crystal${drop ? ` & ${drop.name}` : ''}!`
-                  );
-                } else {
-                  showToast(`🛡️ Defeat vs ${march.targetName} (${battleRes.monsterRemainingHp.toLocaleString()} HP remaining).`);
-                }
-
-                // Log BattleReport
-                const report: BattleReport = {
-                  id: `rep-${now}-${Math.random().toString(36).slice(2, 6)}`,
-                  timestamp: now,
-                  kind: 'monster',
-                  targetId: march.targetId,
-                  targetName: march.targetName,
-                  targetLevel: march.targetLevel,
-                  heroId: march.heroId,
-                  heroName: march.heroName,
+                // Enter 10-second continuous live combat phase so monsters never die in a single hit
+                march.status = 'attacking';
+                march.phaseStartedAt = now;
+                march.phaseDurationMs = 10_000;
+                march.lastTickAt = now;
+                march.combatPlan = {
+                  startMonsterHp: curMonster.currentHp,
+                  endMonsterHp: battleRes.monsterRemainingHp,
+                  monsterMaxHp: mCfg.hp,
                   victory: battleRes.victory,
                   rounds: battleRes.rounds,
-                  targetRemainingHp: battleRes.monsterRemainingHp,
-                  targetMaxHp: mCfg.hp,
-                  deployedCount: march.stacks.reduce((s, st) => s + st.count, 0),
+                  woundedStacks: battleRes.woundedStacks,
+                  survivingStacks: battleRes.survivingStacks,
                   woundedByClass: battleRes.woundedByClass,
                   lostByClass: battleRes.lostByClass,
                   survivingByClass: battleRes.survivingByClass,
                   rewards: battleRes.rewards,
                   notes: battleRes.notes,
+                  lastTickStep: 0,
                 };
-                setBattleReports((prev) => [report, ...prev.slice(0, 39)]);
-
-                const survCount = battleRes.survivingStacks.reduce((s, st) => s + st.count, 0);
-                if (survCount > 0) {
-                  march.stacks = battleRes.survivingStacks;
-                  march.status = 'returning';
-                  march.phaseStartedAt = now;
-                  march.phaseDurationMs =
-                    calculateMarchTiming(march.targetPosition, myCastlePos, march.marchSpeedTilesPerMin, cfg)
-                      .realSeconds * 1000;
-                  march.lastTickAt = now;
-                  remainingMarches.push(march);
-                }
+                const hasInfantry = march.stacks.some((s) => s.classId === 'infantry' && s.count > 0);
+                const hasArcher = march.stacks.some((s) => s.classId === 'archer' && s.count > 0);
+                const hasCavalry = march.stacks.some((s) => s.classId === 'cavalry' && s.count > 0);
+                const troopCount = march.stacks.reduce((acc, s) => acc + s.count, 0);
+                soundEngine.playCombatTickHit({
+                  tickStep: 0,
+                  monsterSubtype: march.targetSubtype,
+                  hpRatio: curMonster.currentHp / Math.max(1, mCfg.hp),
+                  hasInfantry,
+                  hasArcher,
+                  hasCavalry,
+                  isRally: Boolean(march.isRally),
+                  troopCount,
+                });
+                worldMapRef.current?.triggerCombatVfxAtTarget(
+                  march.targetId,
+                  `⚔️ ENGAGING ${march.targetName.toUpperCase()} (10s)`,
+                  '#fb923c'
+                );
+                remainingMarches.push(march);
               } else if (march.kind === 'attack_castle') {
                 const targetCastle = snap.castles.find((c) => c.id === march.targetId);
                 const maxHp = getEnemyCastleMaxHp(targetCastle?.power ?? 160000, march.targetLevel);
@@ -2690,6 +2956,7 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
                   siegeRes.breached ? '#38bdf8' : '#fb923c',
                   true
                 );
+                soundEngine.playCombatOutcome(true);
 
                 castleStateChanged = true;
                 if (siegeRes.breached) {
@@ -2807,6 +3074,7 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
                   worldMapRef.current?.conquerStructureById(march.targetId);
                 }
                 worldMapRef.current?.triggerStructureEffect(march.targetId, 'garrison');
+                soundEngine.playBuildComplete();
                 showToast(`🛡️ Troops arrived & reinforced ${march.targetName}!`);
               }
             } else {
@@ -2871,6 +3139,188 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
                   .realSeconds * 1000;
             }
             remainingMarches.push(march);
+          } else if (march.status === 'attacking') {
+            const mCfg = cfg.monstersByLevel[Math.max(0, Math.min(9, march.targetLevel - 1))];
+            const plan = march.combatPlan ?? {
+              startMonsterHp: mCfg.hp,
+              endMonsterHp: 0,
+              monsterMaxHp: mCfg.hp,
+              victory: true,
+              rounds: 10,
+              woundedStacks: [],
+              survivingStacks: march.stacks,
+              woundedByClass: { infantry: 0, archer: 0, cavalry: 0 },
+              lostByClass: { infantry: 0, archer: 0, cavalry: 0 },
+              survivingByClass: { infantry: 0, archer: 0, cavalry: 0 },
+              rewards: { xp: 150, equipmentDrop: null },
+              notes: [],
+              lastTickStep: 0,
+            };
+
+            const totalTicks = 10;
+            const currentStep = Math.min(totalTicks, Math.floor(elapsed / 1000));
+
+            if (elapsed < march.phaseDurationMs) {
+              if (currentStep > plan.lastTickStep) {
+                marchesChanged = true;
+                const totalDmg = Math.max(0, plan.startMonsterHp - plan.endMonsterHp);
+                const frac = currentStep / totalTicks;
+                const liveHp = Math.max(
+                  plan.victory ? 1 : plan.endMonsterHp,
+                  Math.round(plan.startMonsterHp - totalDmg * frac)
+                );
+                const tickDmg = Math.max(1, Math.round(totalDmg / totalTicks));
+
+                monsterChanged = true;
+                nextMonsters[march.targetId] = {
+                  currentHp: liveHp,
+                  maxHp: plan.monsterMaxHp,
+                  isDefeated: false,
+                  respawnAt: null,
+                };
+                worldMapRef.current?.updateEntityLiveState(march.targetId, {
+                  health: liveHp,
+                  isDefeated: false,
+                });
+                worldMapRef.current?.triggerCombatVfxAtTarget(
+                  march.targetId,
+                  `⚔️ -${tickDmg.toLocaleString()} HP`,
+                  '#f97316',
+                  false
+                );
+                const hasInfantry = march.stacks.some((s) => s.classId === 'infantry' && s.count > 0);
+                const hasArcher = march.stacks.some((s) => s.classId === 'archer' && s.count > 0);
+                const hasCavalry = march.stacks.some((s) => s.classId === 'cavalry' && s.count > 0);
+                const troopCount = march.stacks.reduce((acc, s) => acc + s.count, 0);
+                soundEngine.playCombatTickHit({
+                  tickStep: currentStep,
+                  monsterSubtype: march.targetSubtype,
+                  hpRatio: liveHp / Math.max(1, plan.monsterMaxHp),
+                  hasInfantry,
+                  hasArcher,
+                  hasCavalry,
+                  isRally: Boolean(march.isRally),
+                  troopCount,
+                });
+                march.combatPlan = { ...plan, lastTickStep: currentStep };
+                march.lastTickAt = now;
+              }
+              remainingMarches.push(march);
+            } else {
+              // 10-second continuous battle finished — commit final victory or defeat
+              marchesChanged = true;
+              monsterChanged = true;
+
+              if (plan.victory) {
+                nextMonsters[march.targetId] = {
+                  currentHp: 0,
+                  maxHp: plan.monsterMaxHp,
+                  isDefeated: true,
+                  respawnAt: now + mCfg.respawnSeconds * 1000,
+                };
+                worldMapRef.current?.updateEntityLiveState(march.targetId, {
+                  health: 0,
+                  isDefeated: true,
+                  respawnAt: now + mCfg.respawnSeconds * 1000,
+                });
+                worldMapRef.current?.triggerCombatVfxAtTarget(
+                  march.targetId,
+                  `💀 VICTORY! +${mCfg.suggestedReward}`,
+                  '#fde047',
+                  true
+                );
+              } else {
+                nextMonsters[march.targetId] = {
+                  currentHp: plan.endMonsterHp,
+                  maxHp: plan.monsterMaxHp,
+                  isDefeated: false,
+                  respawnAt: null,
+                };
+                worldMapRef.current?.updateEntityLiveState(march.targetId, {
+                  health: plan.endMonsterHp,
+                  isDefeated: false,
+                });
+                worldMapRef.current?.triggerCombatVfxAtTarget(
+                  march.targetId,
+                  `💥 ${plan.endMonsterHp.toLocaleString()} HP LEFT`,
+                  '#f87171',
+                  true
+                );
+              }
+
+              if (plan.woundedStacks.length > 0) {
+                setWoundedInventory((prev) => mergeStacksIntoInventory(prev, plan.woundedStacks));
+              }
+
+              if (plan.victory) {
+                soundEngine.playMonsterDeathCry(march.targetSubtype);
+                soundEngine.playCombatOutcome(true, 0.56);
+              } else {
+                soundEngine.playMonsterRoar(
+                  march.targetSubtype,
+                  false,
+                  plan.endMonsterHp / Math.max(1, plan.monsterMaxHp)
+                );
+                soundEngine.playCombatOutcome(false, 0.25);
+              }
+              if (plan.victory) {
+                const r = plan.rewards;
+                setResources((prev) => ({
+                  ...prev,
+                  food: prev.food + (r.food || 0),
+                  wood: prev.wood + (r.wood || 0),
+                  stone: prev.stone + (r.stone || 0),
+                  iron: prev.iron + (r.iron || 0),
+                  crystal: prev.crystal + (r.crystal || 0),
+                  gold: prev.gold + (r.gold || 0),
+                }));
+                setCommanderXp((xp) => xp + r.xp);
+                const drop = r.equipmentDrop;
+                if (drop) {
+                  setEquipmentBag((prev) => (prev.some((e) => e.id === drop.id) ? prev : [...prev, drop]));
+                }
+                showToast(
+                  `💀 ${march.targetName} defeated after 10s battle! +${r.xp} XP, +${r.crystal || 0} Crystal${drop ? ` & ${drop.name}` : ''}!`
+                );
+              } else {
+                showToast(`🛡️ ${march.targetName} survived (${plan.endMonsterHp.toLocaleString()} HP remaining).`);
+              }
+
+              const report: BattleReport = {
+                id: `rep-${now}-${Math.random().toString(36).slice(2, 6)}`,
+                timestamp: now,
+                kind: 'monster',
+                targetId: march.targetId,
+                targetName: march.targetName,
+                targetLevel: march.targetLevel,
+                heroId: march.heroId,
+                heroName: march.heroName,
+                victory: plan.victory,
+                rounds: plan.rounds,
+                targetRemainingHp: plan.endMonsterHp,
+                targetMaxHp: plan.monsterMaxHp,
+                deployedCount: march.stacks.reduce((s, st) => s + st.count, 0),
+                woundedByClass: plan.woundedByClass,
+                lostByClass: plan.lostByClass,
+                survivingByClass: plan.survivingByClass,
+                rewards: plan.rewards,
+                notes: plan.notes,
+              };
+              setBattleReports((prev) => [report, ...prev.slice(0, 39)]);
+
+              const survCount = plan.survivingStacks.reduce((s, st) => s + st.count, 0);
+              if (survCount > 0) {
+                march.stacks = plan.survivingStacks;
+                march.combatPlan = undefined;
+                march.status = 'returning';
+                march.phaseStartedAt = now;
+                march.phaseDurationMs =
+                  calculateMarchTiming(march.targetPosition, myCastlePos, march.marchSpeedTilesPerMin, cfg)
+                    .realSeconds * 1000;
+                march.lastTickAt = now;
+                remainingMarches.push(march);
+              }
+            }
           } else if (march.status === 'returning') {
             if (elapsed >= march.phaseDurationMs) {
               marchesChanged = true;
@@ -2883,8 +3333,10 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
                   ...prev,
                   [rt]: (prev[rt as keyof PlayerResources] || 0) + cargo,
                 }));
+                soundEngine.playPlunderDeposit();
                 showToast(`📦 Returned with +${cargo.toLocaleString()} ${rt.toUpperCase()} into My Castle Vault${heroDoneTxt}!`);
               } else {
+                soundEngine.playUiClick();
                 showToast(`🏰 Expedition returned to My Castle from ${march.targetName}${heroDoneTxt}.`);
               }
             } else {
@@ -2915,6 +3367,12 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
             leadHero?.crestColor,
             lead.heroId ?? null
           );
+          const leadTroopCounts = { infantry: 0, archer: 0, cavalry: 0 };
+          for (const st of lead.stacks) {
+            if (st.classId === 'infantry' || st.classId === 'archer' || st.classId === 'cavalry') {
+              leadTroopCounts[st.classId] += st.count;
+            }
+          }
           const frac = Math.max(0, Math.min(1, (now - lead.phaseStartedAt) / Math.max(500, lead.phaseDurationMs)));
           let nextStatus = '';
           let nextPct = 100;
@@ -2925,6 +3383,11 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
               to: lead.targetPosition,
               progress01: frac,
               label: `Marching to ${lead.targetName}`,
+              targetId: lead.targetId,
+              phaseStartedAt: lead.phaseStartedAt,
+              phaseDurationMs: lead.phaseDurationMs,
+              resourceType: lead.kind === 'gather' ? lead.resourceType : undefined,
+              troopCounts: leadTroopCounts,
             });
             nextStatus = `Marching to ${lead.targetName}`;
             nextPct = Math.round(frac * 100);
@@ -2939,11 +3402,31 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
               to: lead.targetPosition,
               progress01: 1,
               label: `Gathering ${lead.targetName}`,
+              targetId: lead.targetId,
+              phaseStartedAt: lead.phaseStartedAt,
+              phaseDurationMs: lead.phaseDurationMs,
               inCombatOrGathering: true,
               resourceType: lead.resourceType,
+              troopCounts: leadTroopCounts,
             });
             nextPct = Math.min(100, Math.round((lead.carriedAmount / Math.max(1, lead.maxCarryLoad)) * 100));
             nextStatus = `Gathering ${lead.targetName} (${Math.round(lead.carriedAmount).toLocaleString()}/${lead.maxCarryLoad.toLocaleString()})`;
+            nextPos = lead.targetPosition;
+          } else if (lead.status === 'attacking') {
+            const remSec = Math.max(1, Math.ceil((lead.phaseDurationMs - (now - lead.phaseStartedAt)) / 1000));
+            worldMapRef.current?.setMarchVisual({
+              from: myCastlePos,
+              to: lead.targetPosition,
+              progress01: 1,
+              label: `Attacking ${lead.targetName} (${remSec}s)`,
+              targetId: lead.targetId,
+              phaseStartedAt: lead.phaseStartedAt,
+              phaseDurationMs: lead.phaseDurationMs,
+              inCombatOrGathering: true,
+              troopCounts: leadTroopCounts,
+            });
+            nextPct = Math.round(frac * 100);
+            nextStatus = `Battling ${lead.targetName} (${remSec}s)`;
             nextPos = lead.targetPosition;
           } else {
             worldMapRef.current?.setMarchVisual({
@@ -2951,7 +3434,12 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
               to: myCastlePos,
               progress01: frac,
               label: `Returning to My Castle`,
+              targetId: lead.targetId,
+              phaseStartedAt: lead.phaseStartedAt,
+              phaseDurationMs: lead.phaseDurationMs,
               isReturning: true,
+              resourceType: lead.kind === 'gather' ? lead.resourceType : undefined,
+              troopCounts: leadTroopCounts,
             });
             nextStatus =
               lead.carriedAmount > 0
@@ -3002,18 +3490,31 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
           from: [number, number, number];
           to: [number, number, number];
           progress01: number;
+          targetId?: string;
+          phaseStartedAt?: number;
+          phaseDurationMs?: number;
+          colIndex?: number;
+          totalCols?: number;
           isReturning?: boolean;
+          inCombatOrGathering?: boolean;
         }> = [];
         for (const m of remainingMarches) {
           if (m.isRally && m.alliedOrigins && m.alliedOrigins.length > 0) {
             const mFrac = Math.max(0, Math.min(1, (now - m.phaseStartedAt) / Math.max(500, m.phaseDurationMs)));
+            const totalCols = m.alliedOrigins.length;
             m.alliedOrigins.forEach((origin, oIdx) => {
               alliedColumnsPayload.push({
                 id: `${m.id}-ally-${oIdx}`,
                 from: m.status === 'returning' ? m.targetPosition : origin.position,
                 to: m.status === 'returning' ? origin.position : m.targetPosition,
-                progress01: m.status === 'gathering' ? 1 : mFrac,
+                progress01: m.status === 'gathering' || m.status === 'attacking' ? 1 : mFrac,
+                targetId: m.targetId,
+                phaseStartedAt: m.phaseStartedAt,
+                phaseDurationMs: m.phaseDurationMs,
+                colIndex: oIdx,
+                totalCols,
                 isReturning: m.status === 'returning',
+                inCombatOrGathering: m.status === 'gathering' || m.status === 'attacking',
               });
             });
           }
@@ -3033,6 +3534,7 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
         const activeBuild = snap.buildingQueue[0];
         if (activeBuild.completesAt !== null && now >= activeBuild.completesAt) {
           worldMapRef.current.constructInsideBuilding(activeBuild.category, activeBuild.plotId);
+          soundEngine.playBuildComplete();
           const tpl = BUILDING_TEMPLATES[activeBuild.category];
           setBuildingQueue((prev) => {
             if (prev.length === 0 || prev[0].id !== activeBuild.id) return prev;
@@ -3133,6 +3635,13 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
           }
         },
         onSelectEntity: (entity, screenPos) => {
+          if (entity) {
+            if (entity.category === 'monster') {
+              soundEngine.playMonsterRoar(entity.subtype);
+            } else {
+              soundEngine.playUiClick();
+            }
+          }
           setSelectedEntity(entity);
           setSelectedScreenPos(screenPos);
         },
@@ -3209,6 +3718,15 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
             return changed ? merged : prev;
           });
         },
+        onCastleModelStatusChange: (status) => {
+          if (!cancelled) setMyCastleModelStatus(status);
+        },
+        onCavalryModelStatusChange: (status) => {
+          if (!cancelled) setCavalryModelStatus(status);
+        },
+        onAsset3DStatusChange: (statusMap) => {
+          if (!cancelled) setAsset3DStatusMap(statusMap);
+        },
         initialSceneMode: initialViewMode,
         initialPowerSaveMode: powerSaveMode,
         onSceneReady: () => {
@@ -3275,6 +3793,11 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
       if (initialSim.insideKingdomSnapshot) {
         wm.restoreInsideKingdomState(initialSim.insideKingdomSnapshot);
       }
+      setMyCastleModelStatus(wm.getMyCastleModelStatus());
+      setAsset3DStatusMap(wm.getAsset3DStatusMap());
+      void wm.loadAllCustomAssetGlbSlots().then((statusMap) => {
+        if (!cancelled) setAsset3DStatusMap(statusMap);
+      });
     });
 
     return () => {
@@ -3321,18 +3844,27 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
             resources={resources}
             onSpendResources={handleSpendResources}
             onGrantReward={handleGrantInnerReward}
-            onSelectPlot={(plotId) => worldMapRef.current?.selectInsidePlot(plotId)}
+            onSelectPlot={(plotId) => {
+              soundEngine.playUiClick();
+              worldMapRef.current?.selectInsidePlot(plotId);
+            }}
             onMergeSelected={() => {
               const merged = worldMapRef.current?.mergeSelectedInsideBuilding() || false;
-              if (merged && typeof navigator !== 'undefined' && !navigator.onLine) {
-                offlineSyncService.queueOfflineActionLabel(uid, 'Merged Courtyard Building');
+              if (merged) {
+                soundEngine.playMergeOrKeepUpgrade(false);
+                if (typeof navigator !== 'undefined' && !navigator.onLine) {
+                  offlineSyncService.queueOfflineActionLabel(uid, 'Merged Courtyard Building');
+                }
               }
               return merged;
             }}
             onAutoMergeAll={() => {
               const count = worldMapRef.current?.autoMergeInsideKingdom() || 0;
-              if (count > 0 && typeof navigator !== 'undefined' && !navigator.onLine) {
-                offlineSyncService.queueOfflineActionLabel(uid, `Auto-Merged ${count} Pairs`);
+              if (count > 0) {
+                soundEngine.playMergeOrKeepUpgrade(false);
+                if (typeof navigator !== 'undefined' && !navigator.onLine) {
+                  offlineSyncService.queueOfflineActionLabel(uid, `Auto-Merged ${count} Pairs`);
+                }
               }
               return count;
             }}
@@ -3343,15 +3875,21 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
             trainingSpeedupMinutes={trainingSpeedupMinutes}
             onDemolishOuterPlot={(plotId: string) => {
               const cleared = worldMapRef.current?.demolishInsideOuterPlot(plotId) || false;
-              if (cleared && typeof navigator !== 'undefined' && !navigator.onLine) {
-                offlineSyncService.queueOfflineActionLabel(uid, 'Cleared Outer Plot');
+              if (cleared) {
+                soundEngine.playUiClick();
+                if (typeof navigator !== 'undefined' && !navigator.onLine) {
+                  offlineSyncService.queueOfflineActionLabel(uid, 'Cleared Outer Plot');
+                }
               }
               return cleared;
             }}
             onUpgradeKeep={() => {
               const upgraded = worldMapRef.current?.upgradeInsideImperialKeep() || false;
-              if (upgraded && typeof navigator !== 'undefined' && !navigator.onLine) {
-                offlineSyncService.queueOfflineActionLabel(uid, 'Upgraded Imperial Keep');
+              if (upgraded) {
+                soundEngine.playMergeOrKeepUpgrade(true);
+                if (typeof navigator !== 'undefined' && !navigator.onLine) {
+                  offlineSyncService.queueOfflineActionLabel(uid, 'Upgraded Imperial Keep');
+                }
               }
               return upgraded;
             }}
@@ -3362,6 +3900,10 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
             onOpenLinkedHub={(tab) => handleOpenCommandHub(tab)}
             onShowToast={showToast}
             onReturnToWorld={handleReturnToWorld}
+            asset3DStatusMap={asset3DStatusMap}
+            onUploadAsset3DGlb={handleUploadAsset3DGlb}
+            onResetAsset3DGlb={handleResetAsset3DGlb}
+            onOpenAssetStudio={handleOpenAssetStudio}
           />
         </Suspense>
       )}
@@ -3477,6 +4019,19 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
         powerSaveMode={powerSaveMode}
         onTogglePowerSave={handleTogglePowerSave}
         batteryStatus={batteryStatus}
+        myCastleModelStatus={myCastleModelStatus}
+        onUploadMyCastleGlb={handleUploadMyCastleGlb}
+        onImportMyCastleGlbUrl={handleImportMyCastleGlbUrl}
+        onResetMyCastleGlb={handleResetMyCastleGlb}
+        cavalryModelStatus={cavalryModelStatus}
+        onUploadCavalryGlb={handleUploadCavalryGlb}
+        onImportCavalryGlbUrl={handleImportCavalryGlbUrl}
+        onResetCavalryGlb={handleResetCavalryGlb}
+        asset3DStatusMap={asset3DStatusMap}
+        onUploadAsset3DGlb={handleUploadAsset3DGlb}
+        onImportAsset3DGlbUrl={handleImportAsset3DGlbUrl}
+        onResetAsset3DGlb={handleResetAsset3DGlb}
+        onOpenAssetStudio={handleOpenAssetStudio}
       />
 
       {/* 3B. Unified 8-Panel Kingdom Command Hub Drawer */}
@@ -3539,6 +4094,28 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
             onPromoteHeroStar={handlePromoteHeroStar}
             onApplyTrainingSpeedup={handleApplyTrainingSpeedup}
             onShowToast={showToast}
+            cavalryModelStatus={cavalryModelStatus}
+            asset3DStatusMap={asset3DStatusMap}
+          />
+        </Suspense>
+      )}
+
+      {/* 3C. Unified 33-Slot 3D Asset Studio Modal */}
+      {isAssetStudioOpen && (
+        <Suspense fallback={null}>
+          <Asset3DStudioModal
+            isOpen={isAssetStudioOpen}
+            onClose={() => setIsAssetStudioOpen(false)}
+            initialCategory={assetStudioCategory}
+            initialSlotId={assetStudioSlotId}
+            asset3DStatusMap={asset3DStatusMap}
+            onUploadAsset3DGlb={handleUploadAsset3DGlb}
+            onImportAsset3DGlbUrl={handleImportAsset3DGlbUrl}
+            onResetAsset3DGlb={handleResetAsset3DGlb}
+            myCastleModelStatus={myCastleModelStatus}
+            onUploadMyCastleGlb={handleUploadMyCastleGlb}
+            onImportMyCastleGlbUrl={handleImportMyCastleGlbUrl}
+            onResetMyCastleGlb={handleResetMyCastleGlb}
           />
         </Suspense>
       )}

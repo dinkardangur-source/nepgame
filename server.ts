@@ -2,6 +2,8 @@ import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
 import fs from 'fs';
 import path from 'path';
+import dns from 'dns';
+import net from 'net';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, GenerateVideosOperation } from '@google/genai';
 
@@ -198,11 +200,200 @@ app.post('/api/generate-image', async (req: Request, res: Response) => {
   }
 });
 
+const MAX_IMPORT_GLB_BYTES = 60 * 1024 * 1024; // 60 MB hard limit
+
+function isBlockedIpAddress(ip: string): boolean {
+  const normalized = ip.trim().toLowerCase();
+  if (!normalized) return true;
+  if (normalized.startsWith('::ffff:')) {
+    return isBlockedIpAddress(normalized.slice(7));
+  }
+  const family = net.isIP(normalized);
+  if (family === 4) {
+    const parts = normalized.split('.').map(Number);
+    if (parts.length !== 4 || parts.some((n) => Number.isNaN(n) || n < 0 || n > 255)) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+    if (a === 169 && b === 254) return true; // link-local / cloud metadata
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a >= 224) return true; // multicast / reserved
+    return false;
+  }
+  if (family === 6) {
+    if (normalized === '::' || normalized === '::1') return true;
+    if (normalized.startsWith('fe80:') || normalized.startsWith('fc') || normalized.startsWith('fd')) {
+      return true;
+    }
+    return false;
+  }
+  return true;
+}
+
+async function assertSafeExternalHttpsUrl(rawUrl: string): Promise<URL> {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error('Please enter a valid https:// URL to a .glb or .gltf 3D model.');
+  }
+
+  if (parsed.protocol !== 'https:') {
+    throw new Error('Only secure https:// model URLs are supported.');
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('Model URLs must not contain embedded credentials.');
+  }
+
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (
+    !host ||
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal')
+  ) {
+    throw new Error('Local or private network URLs cannot be imported.');
+  }
+
+  if (net.isIP(host) && isBlockedIpAddress(host)) {
+    throw new Error('Private or reserved IP addresses cannot be imported.');
+  }
+
+  if (
+    (host === 'hyper3d.ai' || host === 'www.hyper3d.ai') &&
+    parsed.pathname.toLowerCase().includes('/workspace/')
+  ) {
+    throw new Error(
+      'This Hyper3D workspace link is an interactive webpage behind your Hyper3D login, not a direct .glb file. Open it in Hyper3D, click Export -> .GLB, and upload the downloaded .glb file (or paste its direct .glb download URL).'
+    );
+  }
+
+  if (!net.isIP(host)) {
+    const records = await dns.promises.lookup(host, { all: true });
+    if (!records || records.length === 0) {
+      throw new Error('Unable to resolve model host.');
+    }
+    for (const rec of records) {
+      if (isBlockedIpAddress(rec.address)) {
+        throw new Error('Resolved model host points to a private or reserved network address.');
+      }
+    }
+  }
+
+  return parsed;
+}
+
+function isValidGlbOrGltfBuffer(buf: Buffer): boolean {
+  if (buf.length >= 12 && buf.readUInt32LE(0) === 0x46546c67) {
+    return true;
+  }
+  const head = buf.subarray(0, Math.min(buf.length, 4096)).toString('utf8').trimStart();
+  return head.startsWith('{') && head.includes('"asset"');
+}
+
+app.post('/api/import-glb-url', async (req: Request, res: Response) => {
+  try {
+    const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+    if (!rawUrl) {
+      return res.status(400).json({ error: 'Please provide an https:// URL to a .glb or .gltf file.' });
+    }
+
+    let currentUrl = (await assertSafeExternalHttpsUrl(rawUrl)).toString();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 20000);
+
+    try {
+      let response: globalThis.Response | null = null;
+      for (let hops = 0; hops < 4; hops++) {
+        response = await fetch(currentUrl, {
+          method: 'GET',
+          redirect: 'manual',
+          signal: controller.signal,
+          headers: {
+            Accept: 'model/gltf-binary,model/gltf+json,application/octet-stream,*/*;q=0.5',
+            'User-Agent': 'HimalayanRealms-AssetLoader/1.0',
+          },
+        });
+
+        if (response.status >= 300 && response.status < 400) {
+          const location = response.headers.get('location');
+          if (!location) break;
+          const nextResolved = new URL(location, currentUrl).toString();
+          currentUrl = (await assertSafeExternalHttpsUrl(nextResolved)).toString();
+          continue;
+        }
+        break;
+      }
+
+      if (!response || !response.ok) {
+        const statusLabel = response ? `HTTP ${response.status}` : 'no response';
+        return res.status(400).json({
+          error: `Could not download 3D model from URL (${statusLabel}). Ensure it is a direct public .glb link, or export the .glb from Hyper3D and upload it directly.`,
+        });
+      }
+
+      const contentLenHeader = Number(response.headers.get('content-length') || 0);
+      if (contentLenHeader > MAX_IMPORT_GLB_BYTES) {
+        return res.status(400).json({ error: 'Remote 3D model exceeds the 60 MB limit.' });
+      }
+
+      const chunks: Buffer[] = [];
+      let totalBytes = 0;
+      if (response.body) {
+        const reader = response.body.getReader();
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value) {
+            totalBytes += value.byteLength;
+            if (totalBytes > MAX_IMPORT_GLB_BYTES) {
+              await reader.cancel();
+              return res.status(400).json({ error: 'Remote 3D model exceeds the 60 MB limit.' });
+            }
+            chunks.push(Buffer.from(value));
+          }
+        }
+      }
+
+      const buf = Buffer.concat(chunks, totalBytes);
+      const contentType = (response.headers.get('content-type') || 'unknown').split(';')[0].trim();
+      if (!isValidGlbOrGltfBuffer(buf)) {
+        return res.status(400).json({
+          error: `The URL returned "${contentType}" instead of a binary .glb/.gltf 3D model. Export the .glb file from Hyper3D and upload it directly, or paste the direct .glb CDN URL.`,
+        });
+      }
+
+      const finalPathname = new URL(currentUrl).pathname;
+      const baseName = path.basename(finalPathname).replace(/[^a-zA-Z0-9._-]/g, '');
+      const fileName =
+        baseName && (baseName.toLowerCase().endsWith('.glb') || baseName.toLowerCase().endsWith('.gltf'))
+          ? baseName
+          : 'my_castle_rodin.glb';
+
+      res.setHeader('Content-Type', 'model/gltf-binary');
+      res.setHeader('X-Castle-Filename', fileName);
+      return res.send(buf);
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch (error: any) {
+    const msg =
+      error?.name === 'AbortError'
+        ? 'Timed out downloading the 3D model URL.'
+        : error?.message || 'Failed to import 3D model from URL.';
+    return res.status(400).json({ error: msg });
+  }
+});
+
 // Static assets route for GLB models & images
 const staticOptions = {
   setHeaders: (res: Response, filePath: string) => {
     if (filePath.endsWith('.glb')) {
       res.setHeader('Content-Type', 'model/gltf-binary');
+    } else if (filePath.endsWith('.wasm')) {
+      res.setHeader('Content-Type', 'application/wasm');
     }
   }
 };

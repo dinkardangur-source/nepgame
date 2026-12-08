@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   BUILDING_TEMPLATES,
   InsideKingdomState,
@@ -10,6 +10,12 @@ import {
 } from '../game/InsideKingdom3D';
 import { SimCountdownText } from '../game/simClockStore';
 import type { CommandHubTab } from './CommandHubDrawer';
+import {
+  ASSET_3D_SLOT_MAP,
+  Asset3DCategory,
+  Asset3DStatusMap,
+  Custom3DModelSlotId,
+} from '../services/customCastleModelStore';
 
 interface InsideKingdomViewProps {
   kingdomState: InsideKingdomState | null;
@@ -43,6 +49,20 @@ interface InsideKingdomViewProps {
   onOpenLinkedHub?: (tab: CommandHubTab) => void;
   onShowToast: (msg: string) => void;
   onReturnToWorld: () => void;
+  asset3DStatusMap?: Asset3DStatusMap;
+  onUploadAsset3DGlb?: (slotId: Custom3DModelSlotId, file: File) => Promise<void>;
+  onResetAsset3DGlb?: (slotId: Custom3DModelSlotId) => Promise<void>;
+  onOpenAssetStudio?: (category?: Asset3DCategory | 'all', slotId?: Custom3DModelSlotId | null) => void;
+}
+
+function resolveKingdomBuildingSlotId(category: MergeBuildingCategory): Custom3DModelSlotId | null {
+  if (category === 'wall_gate') return null;
+  if (category === 'tower') return 'watch_tower';
+  if (category === 'mill') return 'lumber_mill';
+  if (category === 'shrine') return 'alliance_hall';
+  return Object.prototype.hasOwnProperty.call(ASSET_3D_SLOT_MAP, category)
+    ? (category as Custom3DModelSlotId)
+    : null;
 }
 
 const OUTER_DESCRIPTIONS: Record<OuterBuildCategory, string> = {
@@ -71,14 +91,22 @@ export const InsideKingdomView: React.FC<InsideKingdomViewProps> = ({
   onOpenBarracksHub,
   onOpenLinkedHub,
   onShowToast,
+  asset3DStatusMap,
+  onUploadAsset3DGlb,
+  onResetAsset3DGlb,
+  onOpenAssetStudio,
 }) => {
   const [inspectorDismissed, setInspectorDismissed] = useState(false);
   const [isBuildDrawerOpen, setIsBuildDrawerOpen] = useState(false);
   const [nowTick, setNowTick] = useState(() => Date.now());
+  const selectedSlotGlbInputRef = useRef<HTMLInputElement | null>(null);
+  const [slotGlbBusy, setSlotGlbBusy] = useState(false);
+  const [slotGlbError, setSlotGlbError] = useState<string | null>(null);
 
   const selectedPlotId = kingdomState?.selectedPlotId ?? null;
   useEffect(() => {
     setInspectorDismissed(false);
+    setSlotGlbError(null);
   }, [selectedPlotId]);
 
   const activeBuild = buildingQueue[0] ?? null;
@@ -727,6 +755,124 @@ export const InsideKingdomView: React.FC<InsideKingdomViewProps> = ({
                   </button>
                 )}
               </div>
+
+              {(() => {
+                const buildingSlotId = resolveKingdomBuildingSlotId(selectedPlot.building.category);
+                if (!buildingSlotId || (!onUploadAsset3DGlb && !onResetAsset3DGlb && !onOpenAssetStudio)) {
+                  return null;
+                }
+                const slotStatus = asset3DStatusMap?.[buildingSlotId];
+                const isCustom = slotStatus?.source === 'custom';
+                return (
+                  <div
+                    style={{
+                      marginTop: '9px',
+                      paddingTop: '8px',
+                      borderTop: '1px solid rgba(148, 163, 184, 0.22)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '6px',
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', fontSize: '10.5px', color: '#94a3b8' }}>
+                      <span>
+                        3D Model:{' '}
+                        <strong style={{ color: isCustom ? '#86efac' : '#bae6fd' }}>
+                          {isCustom ? `Custom (${slotStatus?.fileName || 'uploaded.glb'})` : 'Default 3D Building'}
+                        </strong>
+                      </span>
+                      {onOpenAssetStudio && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenAssetStudio('kingdom_buildings', buildingSlotId)}
+                          style={{
+                            background: 'none',
+                            border: 'none',
+                            color: '#fde047',
+                            font: "700 10.5px 'Barlow Condensed', sans-serif",
+                            cursor: 'pointer',
+                            textDecoration: 'underline',
+                            padding: 0,
+                          }}
+                        >
+                          3D Studio
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      ref={selectedSlotGlbInputRef}
+                      type="file"
+                      accept=".glb,.gltf"
+                      style={{ display: 'none' }}
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (!file || !onUploadAsset3DGlb) return;
+                        setSlotGlbError(null);
+                        setSlotGlbBusy(true);
+                        try {
+                          await onUploadAsset3DGlb(buildingSlotId, file);
+                        } catch (err) {
+                          setSlotGlbError(err instanceof Error ? err.message : 'Failed to load 3D .GLB.');
+                        } finally {
+                          setSlotGlbBusy(false);
+                        }
+                      }}
+                    />
+                    <div style={{ display: 'flex', gap: '6px' }}>
+                      {onUploadAsset3DGlb && (
+                        <button
+                          type="button"
+                          disabled={slotGlbBusy}
+                          onClick={() => selectedSlotGlbInputRef.current?.click()}
+                          style={{
+                            flex: 1,
+                            minHeight: '34px',
+                            borderRadius: '7px',
+                            background: 'linear-gradient(180deg, #059669, #065f46)',
+                            border: '1px solid #34d399',
+                            color: '#ecfdf5',
+                            font: "800 11px 'Barlow Condensed', sans-serif",
+                            cursor: slotGlbBusy ? 'wait' : 'pointer',
+                          }}
+                        >
+                          {slotGlbBusy ? 'LOADING...' : 'UPLOAD .GLB'}
+                        </button>
+                      )}
+                      {isCustom && onResetAsset3DGlb && (
+                        <button
+                          type="button"
+                          disabled={slotGlbBusy}
+                          onClick={async () => {
+                            setSlotGlbError(null);
+                            setSlotGlbBusy(true);
+                            try {
+                              await onResetAsset3DGlb(buildingSlotId);
+                            } finally {
+                              setSlotGlbBusy(false);
+                            }
+                          }}
+                          style={{
+                            minHeight: '34px',
+                            padding: '0 10px',
+                            borderRadius: '7px',
+                            background: '#334155',
+                            border: '1px solid #64748b',
+                            color: '#f8fafc',
+                            font: "800 11px 'Barlow Condensed', sans-serif",
+                            cursor: slotGlbBusy ? 'wait' : 'pointer',
+                          }}
+                        >
+                          RESET
+                        </button>
+                      )}
+                    </div>
+                    {slotGlbError && (
+                      <div style={{ fontSize: '10px', color: '#fca5a5' }}>{slotGlbError}</div>
+                    )}
+                  </div>
+                );
+              })()}
             </>
           ) : null}
         </div>
@@ -1221,7 +1367,7 @@ export const InsideKingdomView: React.FC<InsideKingdomViewProps> = ({
             min-height: 44px !important;
           }
           .inside-inspector-card {
-            bottom: 66px !important;
+            bottom: 64px !important;
             left: 10px !important;
             width: calc(100vw - 20px) !important;
           }

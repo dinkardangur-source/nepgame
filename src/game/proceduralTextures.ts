@@ -969,30 +969,49 @@ export function createNepaleseDoublePennantTexture(): THREE.CanvasTexture {
   ctx.closePath();
   ctx.fill();
 
-  // Inner crimson cloth
-  ctx.fillStyle = '#b91c1c';
+  // Inner crimson cloth (vivid Nepal crimson under ACESFilmic)
+  const crimsonGrad = ctx.createLinearGradient(0, 16, 220, 300);
+  crimsonGrad.addColorStop(0, '#ef4444');
+  crimsonGrad.addColorStop(0.55, '#dc2626');
+  crimsonGrad.addColorStop(1, '#b91c1c');
+  ctx.fillStyle = crimsonGrad;
   ctx.beginPath();
-  ctx.moveTo(18, 26);
+  ctx.moveTo(20, 26);
   ctx.lineTo(212, 142);
   ctx.lineTo(74, 142);
   ctx.lineTo(218, 292);
-  ctx.lineTo(18, 292);
+  ctx.lineTo(20, 292);
   ctx.closePath();
   ctx.fill();
 
-  // White Moon (upper triangle) & Sun (lower triangle)
-  ctx.fillStyle = '#f8fafc';
+  // Upper white Crescent Moon + star crown
+  ctx.fillStyle = '#ffffff';
   ctx.beginPath();
   ctx.arc(64, 108, 18, 0, Math.PI * 2);
   ctx.fill();
-  ctx.fillStyle = '#b91c1c';
+  ctx.fillStyle = '#dc2626';
   ctx.beginPath();
-  ctx.arc(64, 98, 14, 0, Math.PI * 2);
+  ctx.arc(64, 98, 14.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.arc(64, 102, 5.5, 0, Math.PI * 2);
   ctx.fill();
 
+  // Lower white 12-ray radiant Sun
+  const sx = 68;
+  const sy = 224;
   ctx.fillStyle = '#f8fafc';
   ctx.beginPath();
-  ctx.arc(68, 224, 20, 0, Math.PI * 2);
+  for (let i = 0; i < 24; i++) {
+    const angle = (i * Math.PI) / 12;
+    const rad = i % 2 === 0 ? 27 : 15;
+    const px = sx + Math.cos(angle) * rad;
+    const py = sy + Math.sin(angle) * rad;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
   ctx.fill();
 
   const texture = new THREE.CanvasTexture(canvas);
@@ -1026,4 +1045,633 @@ export function createStripedAwningTexture(): THREE.CanvasTexture {
   texture.colorSpace = THREE.SRGBColorSpace;
   return texture;
 }
+
+interface AshlarBlockDef {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  shade: number;
+  warm: number;
+}
+
+function getHimalayanAshlarBlocks(size: number): AshlarBlockDef[] {
+  let seed = 6421;
+  const rand = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+
+  const rows = 12;
+  const rowH = size / rows;
+  const blocks: AshlarBlockDef[] = [];
+
+  for (let r = 0; r < rows; r++) {
+    const by = r * rowH;
+    // Varying hand-cut stone widths per row that wrap seamlessly horizontally
+    const cols = r % 2 === 0 ? 6 : 7;
+    const baseW = size / cols;
+    const xShift = (r % 3) * (baseW * 0.38);
+
+    for (let c = -1; c <= cols; c++) {
+      const bx = c * baseW + xShift;
+      const bw = baseW;
+      blocks.push({
+        x: bx,
+        y: by,
+        w: bw,
+        h: rowH,
+        shade: rand(),
+        warm: rand(),
+      });
+    }
+  }
+  return blocks;
+}
+
+/**
+ * Pale-warm Himalayan cut ashlar granite masonry matching the reference citadel curtain walls & corner bastions
+ */
+export function createHimalayanAshlarStoneTexture(): THREE.CanvasTexture {
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return new THREE.CanvasTexture(canvas);
+
+  // Deep charcoal-slate recessed mortar backing
+  ctx.fillStyle = '#26292e';
+  ctx.fillRect(0, 0, size, size);
+
+  const blocks = getHimalayanAshlarBlocks(size);
+  let seed = 8843;
+  const rand = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+
+  const mortar = 3.2;
+  for (const b of blocks) {
+    // Medium weathered Himalayan granite/sandstone (avoids white blowout under ACESFilmic + sunLight)
+    const lum = 114 + Math.round(b.shade * 34);
+    const warmShift = Math.round((b.warm - 0.32) * 16);
+    const r = Math.min(168, lum + 5 + warmShift);
+    const g = Math.min(164, lum + 2 + Math.round(warmShift * 0.6));
+    const bl = Math.min(156, lum - 5);
+
+    const ix = b.x + mortar;
+    const iy = b.y + mortar;
+    const iw = b.w - mortar * 2;
+    const ih = b.h - mortar * 2;
+
+    // Subtle stone bevel gradient (chiseled granite top rim + shadowed lower course seam)
+    const grad = ctx.createLinearGradient(ix, iy, ix, iy + ih);
+    grad.addColorStop(0, `rgb(${Math.min(184, r + 16)}, ${Math.min(180, g + 14)}, ${Math.min(170, bl + 12)})`);
+    grad.addColorStop(0.2, `rgb(${r}, ${g}, ${bl})`);
+    grad.addColorStop(0.84, `rgb(${Math.max(76, r - 18)}, ${Math.max(75, g - 18)}, ${Math.max(70, bl - 17)})`);
+    grad.addColorStop(1, `rgb(${Math.max(54, r - 36)}, ${Math.max(53, g - 35)}, ${Math.max(50, bl - 33)})`);
+    ctx.fillStyle = grad;
+    ctx.fillRect(ix, iy, iw, ih);
+
+    // Chiseled mineral grain & subtle alpine lichen patina
+    for (let s = 0; s < 18; s++) {
+      const sx = ix + 4 + rand() * Math.max(4, iw - 8);
+      const sy = iy + 4 + rand() * Math.max(4, ih - 8);
+      const pick = rand();
+      ctx.fillStyle =
+        pick > 0.78
+          ? 'rgba(218, 212, 198, 0.16)'
+          : pick > 0.22
+            ? 'rgba(24, 27, 32, 0.24)'
+            : 'rgba(72, 98, 52, 0.2)';
+      ctx.fillRect(sx, sy, 2 + rand() * 3.5, 2 + rand() * 2.5);
+    }
+  }
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  texture.repeat.set(3, 2);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+/**
+ * Tangent-space Sobel normal map (NoColorSpace) paired with createHimalayanAshlarStoneTexture
+ */
+export function createHimalayanAshlarNormalMap(): THREE.CanvasTexture {
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return new THREE.CanvasTexture(canvas);
+
+  const heightField = new Float32Array(size * size);
+  const blocks = getHimalayanAshlarBlocks(size);
+  const mortar = 3.5;
+
+  // Rasterize recessed mortar channels and beveled stone faces
+  for (const b of blocks) {
+    const startX = Math.floor(b.x);
+    const endX = Math.ceil(b.x + b.w);
+    const startY = Math.floor(b.y);
+    const endY = Math.ceil(b.y + b.h);
+    const crown = 0.78 + b.shade * 0.22;
+
+    for (let py = startY; py < endY; py++) {
+      const wy = ((py % size) + size) % size;
+      const dyTop = py - b.y;
+      const dyBot = b.y + b.h - py;
+      const dyEdge = Math.min(dyTop, dyBot);
+
+      for (let px = startX; px < endX; px++) {
+        const wx = ((px % size) + size) % size;
+        const dxLeft = px - b.x;
+        const dxRight = b.x + b.w - px;
+        const dxEdge = Math.min(dxLeft, dxRight);
+        const edgeDist = Math.min(dxEdge, dyEdge);
+
+        let hVal = 0.05;
+        if (edgeDist > mortar) {
+          const bevel = Math.min(1, (edgeDist - mortar) / 5.5);
+          hVal = 0.25 + crown * 0.72 * bevel;
+        }
+        heightField[wy * size + wx] = Math.max(heightField[wy * size + wx], hVal);
+      }
+    }
+  }
+
+  // Subtle chiseled micro-grain
+  const twoPi = Math.PI * 2;
+  for (let y = 0; y < size; y++) {
+    const v = (y / size) * twoPi;
+    for (let x = 0; x < size; x++) {
+      const u = (x / size) * twoPi;
+      heightField[y * size + x] +=
+        Math.sin(u * 19 + v * 13) * 0.025 + Math.cos(u * 31 - v * 23) * 0.02;
+    }
+  }
+
+  const imgData = ctx.createImageData(size, size);
+  const data = imgData.data;
+  const sample = (x: number, y: number) =>
+    heightField[(((y % size) + size) % size) * size + (((x % size) + size) % size)];
+
+  const strength = 2.6;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const tl = sample(x - 1, y - 1);
+      const t = sample(x, y - 1);
+      const tr = sample(x + 1, y - 1);
+      const l = sample(x - 1, y);
+      const r = sample(x + 1, y);
+      const bl = sample(x - 1, y + 1);
+      const b = sample(x, y + 1);
+      const br = sample(x + 1, y + 1);
+
+      const dX = tr + 2 * r + br - (tl + 2 * l + bl);
+      const dY = bl + 2 * b + br - (tl + 2 * t + tr);
+      const nx = -dX * strength;
+      const ny = -dY * strength;
+      const nz = 1.0;
+      const len = Math.hypot(nx, ny, nz) || 1;
+      const idx = (y * size + x) * 4;
+      data[idx] = Math.round(((nx / len) * 0.5 + 0.5) * 255);
+      data[idx + 1] = Math.round(((ny / len) * 0.5 + 0.5) * 255);
+      data[idx + 2] = Math.round(((nz / len) * 0.5 + 0.5) * 255);
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(imgData, 0, 0);
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  texture.repeat.set(3, 2);
+  texture.generateMipmaps = true;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.colorSpace = THREE.NoColorSpace;
+  return texture;
+}
+
+/**
+ * Dark weathered Himalayan wood-shingle & slate-brown pagoda roof texture matching the reference citadel roofs
+ */
+export function createPagodaShingleRoofTexture(): THREE.CanvasTexture {
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return new THREE.CanvasTexture(canvas);
+
+  ctx.fillStyle = '#4a3d33';
+  ctx.fillRect(0, 0, size, size);
+
+  let seed = 3191;
+  const rand = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+
+  const rows = 14;
+  const cols = 20;
+  const rowH = size / rows;
+  const colW = size / cols;
+
+  for (let r = 0; r < rows; r++) {
+    const y = r * rowH;
+    const xOff = (r % 2) * (colW * 0.5);
+
+    for (let c = -1; c <= cols; c++) {
+      const x = c * colW + xOff;
+      const tone = rand();
+      const baseR = Math.round(72 + tone * 30);
+      const baseG = Math.round(61 + tone * 26);
+      const baseB = Math.round(52 + tone * 22);
+
+      const grad = ctx.createLinearGradient(x, y, x, y + rowH);
+      grad.addColorStop(0, `rgb(${Math.max(40, baseR - 20)}, ${Math.max(34, baseG - 18)}, ${Math.max(28, baseB - 16)})`);
+      grad.addColorStop(0.58, `rgb(${baseR}, ${baseG}, ${baseB})`);
+      grad.addColorStop(0.89, `rgb(${Math.min(136, baseR + 20)}, ${Math.min(124, baseG + 18)}, ${Math.min(110, baseB + 15)})`);
+      grad.addColorStop(1, '#1d1611');
+      ctx.fillStyle = grad;
+      ctx.fillRect(x + 1, y, colW - 2, rowH);
+
+      // Vertical shingle joint seam
+      ctx.fillStyle = 'rgba(18, 13, 10, 0.78)';
+      ctx.fillRect(x, y, 2, rowH);
+
+      // Subtle weathered wood-grain streak or moss fleck
+      if (rand() > 0.62) {
+        ctx.fillStyle = rand() > 0.35 ? 'rgba(190, 174, 152, 0.16)' : 'rgba(68, 96, 48, 0.22)';
+        ctx.fillRect(x + 4, y + 4 + rand() * (rowH * 0.45), colW * 0.55, 2.5);
+      }
+    }
+
+    // Horizontal course overlap shadow
+    ctx.fillStyle = 'rgba(16, 12, 9, 0.78)';
+    ctx.fillRect(0, y + rowH - 3, size, 3);
+  }
+
+  // Prominent vertical pagoda roof batten ribs every 4 tile columns
+  for (let rib = 0; rib < 5; rib++) {
+    const rx = rib * (size / 5);
+    ctx.fillStyle = 'rgba(26, 19, 14, 0.85)';
+    ctx.fillRect(rx - 3, 0, 6, size);
+    ctx.fillStyle = 'rgba(156, 138, 118, 0.34)';
+    ctx.fillRect(rx - 1, 0, 2, size);
+  }
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  texture.repeat.set(4, 3);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+/**
+ * Tangent-space Sobel normal map (NoColorSpace) for crisp pagoda shingle overlaps & roof ribs
+ */
+export function createPagodaRoofNormalMap(): THREE.CanvasTexture {
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return new THREE.CanvasTexture(canvas);
+
+  const heightField = new Float32Array(size * size);
+  const rows = 14;
+  const cols = 20;
+  const rowH = size / rows;
+  const colW = size / cols;
+  const ribSpacing = size / 5;
+
+  for (let y = 0; y < size; y++) {
+    const r = Math.floor(y / rowH);
+    const localY = (y % rowH) / rowH; // slopes up toward lower overlapping lip
+    const xOff = (r % 2) * (colW * 0.5);
+
+    for (let x = 0; x < size; x++) {
+      const localX = (((x - xOff) % colW) + colW) % colW;
+      const seamDip = localX < 2.2 || localX > colW - 2.2 ? -0.35 : 0;
+      const stepLip = localY > 0.88 ? -0.45 : localY * 0.75;
+      const ribDist = Math.min(x % ribSpacing, ribSpacing - (x % ribSpacing));
+      const ribRidge = ribDist < 4 ? (1 - ribDist / 4) * 0.55 : 0;
+      heightField[y * size + x] = stepLip + seamDip + ribRidge;
+    }
+  }
+
+  const imgData = ctx.createImageData(size, size);
+  const data = imgData.data;
+  const sample = (x: number, y: number) =>
+    heightField[(((y % size) + size) % size) * size + (((x % size) + size) % size)];
+
+  const strength = 1.9;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const tl = sample(x - 1, y - 1);
+      const t = sample(x, y - 1);
+      const tr = sample(x + 1, y - 1);
+      const l = sample(x - 1, y);
+      const r = sample(x + 1, y);
+      const bl = sample(x - 1, y + 1);
+      const b = sample(x, y + 1);
+      const br = sample(x + 1, y + 1);
+
+      const dX = tr + 2 * r + br - (tl + 2 * l + bl);
+      const dY = bl + 2 * b + br - (tl + 2 * t + tr);
+      const nx = -dX * strength;
+      const ny = -dY * strength;
+      const nz = 1.0;
+      const len = Math.hypot(nx, ny, nz) || 1;
+      const idx = (y * size + x) * 4;
+      data[idx] = Math.round(((nx / len) * 0.5 + 0.5) * 255);
+      data[idx + 1] = Math.round(((ny / len) * 0.5 + 0.5) * 255);
+      data[idx + 2] = Math.round(((nz / len) * 0.5 + 0.5) * 255);
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(imgData, 0, 0);
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  texture.repeat.set(4, 3);
+  texture.generateMipmaps = true;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.colorSpace = THREE.NoColorSpace;
+  return texture;
+}
+
+/**
+ * Ivory whitewashed Newari lime plaster with dark carved mahogany beams, crimson eave band, and lattice windows
+ */
+export function createNewariWhitePlasterTexture(): THREE.CanvasTexture {
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return new THREE.CanvasTexture(canvas);
+
+  // Balanced warm ivory limewash (prevents clipping to pure white in sunlight)
+  ctx.fillStyle = '#ddd3c0';
+  ctx.fillRect(0, 0, size, size);
+
+  let seed = 5113;
+  const rand = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+  for (let i = 0; i < 650; i++) {
+    ctx.fillStyle = rand() > 0.5 ? 'rgba(238, 232, 218, 0.22)' : 'rgba(130, 120, 102, 0.16)';
+    ctx.fillRect(rand() * size, rand() * size, 3 + rand() * 9, 3 + rand() * 7);
+  }
+
+  // Vivid crimson temple frieze band near top eaves with antique gold fringe border
+  ctx.fillStyle = '#b91c1c';
+  ctx.fillRect(0, 24, size, 42);
+  ctx.fillStyle = '#eab308';
+  ctx.fillRect(0, 64, size, 6);
+
+  // Carved dark mahogany cornice & sill beams
+  ctx.fillStyle = '#472210';
+  ctx.fillRect(0, 0, size, 24);
+  ctx.fillRect(0, size - 28, size, 28);
+  ctx.fillStyle = '#733b1c';
+  ctx.fillRect(0, 18, size, 4);
+  ctx.fillRect(0, size - 28, size, 4);
+
+  // Vertical Newari timber columns & compact carved lattice windows in 3 bays (leaving generous crisp white stucco)
+  const bays = 3;
+  const bayW = size / bays;
+  for (let b = 0; b < bays; b++) {
+    const x = b * bayW;
+    ctx.fillStyle = '#5a2d15';
+    ctx.fillRect(x, 0, 15, size);
+    ctx.fillRect(x + bayW - 15, 0, 15, size);
+
+    // Compact carved wooden window frame
+    const wx = x + 56;
+    const wy = 178;
+    const ww = bayW - 112;
+    const wh = 186;
+    ctx.fillStyle = '#623118';
+    ctx.fillRect(wx - 10, wy - 12, ww + 20, wh + 24);
+    ctx.fillStyle = '#d99e26';
+    ctx.fillRect(wx - 3, wy - 3, ww + 6, wh + 6);
+
+    // Warm lit interior pane + dark timber Newari lattice grid
+    const paneGrad = ctx.createLinearGradient(wx, wy, wx, wy + wh);
+    paneGrad.addColorStop(0, '#fbbf24');
+    paneGrad.addColorStop(0.55, '#d97706');
+    paneGrad.addColorStop(1, '#78350f');
+    ctx.fillStyle = paneGrad;
+    ctx.fillRect(wx, wy, ww, wh);
+
+    ctx.fillStyle = '#4e2712';
+    for (let m = 1; m <= 3; m++) {
+      ctx.fillRect(wx + (ww * m) / 4 - 2.5, wy, 5, wh);
+    }
+    for (let r = 1; r <= 3; r++) {
+      ctx.fillRect(wx, wy + (wh * r) / 4 - 2.5, ww, 5);
+    }
+  }
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  texture.repeat.set(2, 1);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+/**
+ * Richly carved walnut/teak double wooden gate door texture with brass lotus studs & Newari paneling
+ */
+export function createNewariCarvedWoodDoorTexture(): THREE.CanvasTexture {
+  const w = 256;
+  const h = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return new THREE.CanvasTexture(canvas);
+
+  const bg = ctx.createLinearGradient(0, 0, w, 0);
+  bg.addColorStop(0, '#78421e');
+  bg.addColorStop(0.47, '#965629');
+  bg.addColorStop(0.5, '#2b1609');
+  bg.addColorStop(0.53, '#965629');
+  bg.addColorStop(1, '#78421e');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, w, h);
+
+  // Carved double door recessed panels
+  for (const px of [18, 138]) {
+    const pw = 100;
+    for (const [py, ph] of [
+      [28, 132],
+      [182, 148],
+      [352, 132],
+    ]) {
+      ctx.fillStyle = '#5c3115';
+      ctx.fillRect(px, py, pw, ph);
+      ctx.strokeStyle = '#eab308';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(px + 6, py + 6, pw - 12, ph - 12);
+
+      // Central carved mandala diamond
+      ctx.strokeStyle = '#c58b3c';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      const cx = px + pw / 2;
+      const cy = py + ph / 2;
+      ctx.moveTo(cx, cy - ph * 0.28);
+      ctx.lineTo(cx + pw * 0.28, cy);
+      ctx.lineTo(cx, cy + ph * 0.28);
+      ctx.lineTo(cx - pw * 0.28, cy);
+      ctx.closePath();
+      ctx.stroke();
+    }
+
+    // Golden-brass studs & door ring handle
+    ctx.fillStyle = '#fde047';
+    for (const sy of [16, 171, 341, 496]) {
+      for (const sx of [px + 12, px + pw / 2, px + pw - 12]) {
+        ctx.beginPath();
+        ctx.arc(sx, sy, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
+  // Ornate brass door pull rings near center seam
+  ctx.strokeStyle = '#fde047';
+  ctx.lineWidth = 5;
+  for (const hx of [108, 148]) {
+    ctx.beginPath();
+    ctx.arc(hx, 268, 13, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+/**
+ * Vertical crimson Nepalese fortress crest banner with gold border and white Crescent Moon & 12-ray Sun
+ */
+export function createNepaleseCrestBannerTexture(): THREE.CanvasTexture {
+  const w = 256;
+  const h = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return new THREE.CanvasTexture(canvas);
+
+  const grad = ctx.createLinearGradient(0, 0, w, h);
+  grad.addColorStop(0, '#e11d28');
+  grad.addColorStop(0.5, '#dc2626');
+  grad.addColorStop(1, '#b91c1c');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle vertical cloth fold shadows
+  for (let f = 0; f < 5; f++) {
+    ctx.fillStyle = f % 2 === 0 ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.09)';
+    ctx.fillRect((f * w) / 5, 0, w / 10, h);
+  }
+
+  // Deep navy & bright gold temple border trim
+  ctx.strokeStyle = '#1e3a8a';
+  ctx.lineWidth = 10;
+  ctx.strokeRect(8, 8, w - 16, h - 16);
+  ctx.strokeStyle = '#facc15';
+  ctx.lineWidth = 4.5;
+  ctx.strokeRect(16, 16, w - 32, h - 32);
+
+  // White Crescent Moon (upper) + small central bindu star
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.arc(128, 160, 44, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#dc2626';
+  ctx.beginPath();
+  ctx.arc(128, 138, 37, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.arc(128, 148, 11, 0, Math.PI * 2);
+  ctx.fill();
+
+  // White 12-ray Radiant Sun (lower)
+  const sx = 128;
+  const sy = 338;
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  for (let i = 0; i < 24; i++) {
+    const angle = (i * Math.PI) / 12;
+    const rad = i % 2 === 0 ? 58 : 32;
+    const px = sx + Math.cos(angle) * rad;
+    const py = sy + Math.sin(angle) * rad;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.fill();
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+/**
+ * Richly pleated crimson temple fabric valance drape with gilded lower trim
+ */
+export function createCrimsonTempleDrapeTexture(): THREE.CanvasTexture {
+  const w = 256;
+  const h = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return new THREE.CanvasTexture(canvas);
+
+  const pleats = 10;
+  const pleatW = w / pleats;
+  for (let i = 0; i < pleats; i++) {
+    const x = i * pleatW;
+    const grad = ctx.createLinearGradient(x, 0, x + pleatW, 0);
+    grad.addColorStop(0, '#991b1b');
+    grad.addColorStop(0.45, '#ef4444');
+    grad.addColorStop(0.85, '#dc2626');
+    grad.addColorStop(1, '#7f1d1d');
+    ctx.fillStyle = grad;
+    ctx.fillRect(x, 0, pleatW, h - 14);
+  }
+
+  // Golden embroidered lower border
+  ctx.fillStyle = '#facc15';
+  ctx.fillRect(0, h - 14, w, 14);
+  ctx.fillStyle = '#92400e';
+  ctx.fillRect(0, h - 16, w, 3);
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.ClampToEdgeWrapping;
+  texture.repeat.set(3, 1);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
 

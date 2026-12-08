@@ -9,6 +9,7 @@ import {
   validateUsernameInput,
 } from '../services/playerAuthService';
 import { AccessiblePasswordField } from './AccessiblePasswordField';
+import { extractReadableFirestoreError } from '../firebase';
 
 interface TopRightAccountMenuProps {
   compact?: boolean;
@@ -333,7 +334,7 @@ export const AccountModalController: React.FC = () => {
       });
       setSettingsMsg('Royal Account Settings saved to Firebase.');
     } catch (err) {
-      setSettingsErr(err instanceof Error ? err.message : 'Unable to save settings.');
+      setSettingsErr(extractReadableFirestoreError(err, 'Unable to save settings.'));
     } finally {
       setSettingsSaving(false);
     }
@@ -374,7 +375,7 @@ export const AccountModalController: React.FC = () => {
       });
       setPrivMsg('Privacy preferences saved.');
     } catch (err) {
-      setPrivErr(err instanceof Error ? err.message : 'Unable to update privacy preferences.');
+      setPrivErr(extractReadableFirestoreError(err, 'Unable to update privacy preferences.'));
     } finally {
       setPrivSaving(false);
     }

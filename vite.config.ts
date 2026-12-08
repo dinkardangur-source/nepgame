@@ -89,7 +89,7 @@ export default defineConfig({
         ],
       },
       workbox: {
-        maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
+        maximumFileSizeToCacheInBytes: 24 * 1024 * 1024,
         cleanupOutdatedCaches: true,
         clientsClaim: true,
         skipWaiting: true,
@@ -106,10 +106,6 @@ export default defineConfig({
         globIgnores: ['**/assets/aistudio/**', '**/assets/images/**'],
         runtimeCaching: [
           {
-            urlPattern: /^https:\/\/(.*\.)?(googleapis\.com|firebaseapp\.com|firebaseio\.com|accounts\.google\.com|securetoken\.googleapis\.com|identitytoolkit\.googleapis\.com)\/.*/i,
-            handler: 'NetworkOnly',
-          },
-          {
             urlPattern: ({ url }) => url.pathname.startsWith('/api/'),
             handler: 'NetworkFirst',
             options: {
@@ -118,6 +114,21 @@ export default defineConfig({
               expiration: {
                 maxEntries: 20,
                 maxAgeSeconds: 60 * 60 * 24,
+              },
+              cacheableResponse: {
+                statuses: [0, 200],
+              },
+            },
+          },
+          {
+            urlPattern: ({ url }) => url.pathname.startsWith('/assets/models/'),
+            handler: 'NetworkFirst',
+            options: {
+              cacheName: 'realm-runtime-models-v2',
+              networkTimeoutSeconds: 4,
+              expiration: {
+                maxEntries: 30,
+                maxAgeSeconds: 60 * 60 * 24 * 30,
               },
               cacheableResponse: {
                 statuses: [0, 200],

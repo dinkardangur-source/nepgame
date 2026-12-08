@@ -1810,19 +1810,10 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     }
   }, [cameraPan, zoom]);
 
-  // Update selection ring position
+  // Keep selection ring hidden for all selectable objects
   useEffect(() => {
     if (selectionRingRef.current) {
-      if (selectedObject) {
-        selectionRingRef.current.visible = true;
-        selectionRingRef.current.position.set(
-          selectedObject.position[0],
-          0.04,
-          selectedObject.position[2]
-        );
-      } else {
-        selectionRingRef.current.visible = false;
-      }
+      selectionRingRef.current.visible = false;
     }
   }, [selectedObject]);
 

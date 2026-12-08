@@ -1,5 +1,8 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import {
   TerrainGenerator,
   TerrainBiomeType,
@@ -13,22 +16,75 @@ import {
   WORLD_MONSTERS,
   WORLD_RESOURCES,
   WORLD_BOUNDS,
+  NILE_HIGHWAY_BRIDGES,
   WorldEntity,
   EntityAction,
   CastleSpawnData,
   PlayerAllianceIdentity,
   generateRandomCastles,
   pickValidCastleCoordinate,
+  getNileChannelsAtZ,
 } from './WorldCoordinates';
-import { getEnemyCastleMaxHp, loadAllianceIdentity, TroopLevel } from './NepaleseBalanceConfig';
+import {
+  ASSET_3D_SLOT_CATALOG,
+  ASSET_3D_SLOT_MAP,
+  Asset3DSlotStatus,
+  Asset3DStatusMap,
+  Custom3DModelSlotId,
+  LOCAL_CAVALRY_GLB_URL,
+  LOCAL_RODIN_CASTLE_GLB_URL,
+  clearCustomAssetGlb,
+  loadAllCustomAssetRecords,
+  loadCustomAssetGlb,
+  loadCustomCastleGlb,
+  loadCustomCavalryGlb,
+  saveCustomAssetGlb,
+  saveCustomAssetGlbFromUrl,
+} from '../services/customCastleModelStore';
+import {
+  getEnemyCastleMaxHp,
+  loadAllianceIdentity,
+  MAGAR_PROGRESSION_SPECS,
+  TroopLevel,
+} from './NepaleseBalanceConfig';
 import {
   getMonsterArtConfig,
-  getSharedMonsterDirectionalTextures,
   MonsterArchetypeKey,
-  prewarmMonsterCutouts,
 } from './MonsterArtwork';
-import { getSharedMagarWarriorDirectionalTextures } from './MagarChartArtwork';
+import {
+  CombatUnitClass,
+  createUnitMaterialPool,
+  resolveCameraRelativeDirection8,
+  UNIT_FRAME_SPECS,
+  UnitAnimState,
+  UnitMaterialPool,
+} from './UnitSpriteAtlases';
 import { getSharedHeroDirectionalTextures } from './HeroArtwork';
+import {
+  CavalryGateGuardFactory,
+  CavalryGateGuardInstance,
+  GateGuardFaction,
+  normalizeCustomCavalryScene,
+  updateCavalryGateGuardRig,
+} from './vfx/CavalryGateGuardRig';
+import {
+  FootUnitClass,
+  TroopAnimMode,
+  TroopUnit3DFactory,
+  TroopUnit3DInstance,
+  updateTroopUnit3DRig,
+} from './vfx/TroopUnit3DRig';
+import {
+  Monster3DFactory,
+  Monster3DInstance,
+  updateMonster3DRig,
+} from './vfx/Monster3DRig';
+import {
+  disposeNormalized3DSubtree,
+  isValidGlbOrGltfBuffer,
+  normalizeCustom3DScene,
+} from './vfx/CustomModelNormalizer';
+import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import {
   createStoneBrickTexture,
   createWoodPlankTexture,
@@ -43,6 +99,15 @@ import {
   createWheatCropTexture,
   createGoldOreRockTexture,
   createCastlePlasterTexture,
+  createHimalayanAshlarStoneTexture,
+  createHimalayanAshlarNormalMap,
+  createPagodaShingleRoofTexture,
+  createPagodaRoofNormalMap,
+  createNewariWhitePlasterTexture,
+  createNewariCarvedWoodDoorTexture,
+  createNepaleseCrestBannerTexture,
+  createNepaleseDoublePennantTexture,
+  createCrimsonTempleDrapeTexture,
 } from './proceduralTextures';
 import {
   InsideKingdom3D,
@@ -96,6 +161,9 @@ export interface WorldMapOptions {
   onInsideKingdomStateChange?: (state: InsideKingdomState) => void;
   onInnerKingdomPlotActivate?: (plotId: string, category: MergeBuildingCategory | 'keep') => void;
   onCastlesUpdated?: (castles: CastleSpawnData[]) => void;
+  onCastleModelStatusChange?: (status: { source: 'custom' | 'local' | 'procedural'; fileName?: string }) => void;
+  onCavalryModelStatusChange?: (status: { source: 'custom' | 'local' | 'procedural'; fileName?: string }) => void;
+  onAsset3DStatusChange?: (statusMap: Asset3DStatusMap) => void;
   onSceneReady?: () => void;
   initialSceneMode?: 'world' | 'kingdom';
   initialPowerSaveMode?: boolean;
@@ -233,11 +301,25 @@ export class WorldMap {
   public alliedRallyGroup = new THREE.Group();
   public atmosphereGroup = new THREE.Group();
 
-  // Dynamic Lv.1-5 Magar Infantry Sprite Battalion, Enlarged Front Hero & Directional Facing
-  private armyWarriorSpriteMatWest: THREE.SpriteMaterial | null = null;
-  private armyWarriorSpriteMatEast: THREE.SpriteMaterial | null = null;
-  private armyWarriorSprites: Array<{ sprite: THREE.Sprite; baseHeight: number; idx: number }> = [];
-  private armyWarriorAspect = 0.44;
+  // Dynamic Animated Combined-Arms Sprite Battalion (Magar Infantry, Limbu Archer, Thakuri Cavalry)
+  private playerUnitPools: Partial<Record<CombatUnitClass, UnitMaterialPool>> = {};
+  private alliedUnitPools: Partial<Record<CombatUnitClass, UnitMaterialPool>> = {};
+  private courtyardWorldUnitPools: Partial<Record<CombatUnitClass, UnitMaterialPool>> = {};
+  private warriorPlaceholderMat: THREE.SpriteMaterial | null = null;
+  private armyBattalionRingMat: THREE.MeshBasicMaterial | null = null;
+  private armyBattalionChevronMat: THREE.MeshBasicMaterial | null = null;
+  private victoryRallyTimer = 0;
+  private armyWarriorSprites: Array<{
+    warriorGroup: THREE.Group;
+    sprite: THREE.Sprite;
+    cavalryRig: CavalryGateGuardInstance | null;
+    troopRig: TroopUnit3DInstance | null;
+    isFrontVanguard: boolean;
+    baseHeight: number;
+    idx: number;
+    unitClass: CombatUnitClass;
+  }> = [];
+  private currentArmyTroopKey = '';
   private armyFacingEast = false;
   private currentArmyTier: TroopLevel = 3;
   private currentArmyHeroId: string | null = null;
@@ -250,10 +332,11 @@ export class WorldMap {
   private armyBannerBeaconMat: THREE.MeshStandardMaterial | null = null;
   private armyCommanderRingMat: THREE.MeshBasicMaterial | null = null;
   private armyCommanderRing: THREE.Mesh | null = null;
-  private alliedWarriorSpriteMatWest: THREE.SpriteMaterial | null = null;
-  private alliedWarriorSpriteMatEast: THREE.SpriteMaterial | null = null;
-  private alliedWarriorSprites: THREE.Sprite[] = [];
-  private alliedWarriorAspect = 0.44;
+  private alliedWarriorSprites: Array<{
+    sprite: THREE.Sprite;
+    baseHeight: number;
+    unitClass: CombatUnitClass;
+  }> = [];
 
   // Randomized Castles (My Castle + 10 Alliance Member Castles + 6 Enemy Castles)
   public castlesList: CastleSpawnData[] = [];
@@ -298,9 +381,13 @@ export class WorldMap {
     to: [number, number, number];
     progress01: number;
     label: string;
+    targetId?: string;
+    phaseStartedAt?: number;
+    phaseDurationMs?: number;
     isReturning?: boolean;
     inCombatOrGathering?: boolean;
     resourceType?: string;
+    troopCounts?: Partial<Record<CombatUnitClass, number>>;
   } | null = null;
   private alliedRallyColumns = new Map<
     string,
@@ -309,11 +396,50 @@ export class WorldMap {
       line: THREE.Line;
       pts: [THREE.Vector3, THREE.Vector3];
       isActive: boolean;
-      sprites: THREE.Sprite[];
-      facingEast: boolean;
+      isInCombat: boolean;
+      sprites: Array<{ sprite: THREE.Sprite; unitClass: CombatUnitClass; baseHeight: number }>;
+      cavalryRigs: Array<{ rig: CavalryGateGuardInstance; phase: number }>;
+      troopRigs: Array<{ rig: TroopUnit3DInstance; phase: number }>;
+      from: [number, number, number];
+      to: [number, number, number];
+      progress01: number;
+      targetId?: string;
+      phaseStartedAt?: number;
+      phaseDurationMs?: number;
+      colIndex: number;
+      totalCols: number;
+      isReturning: boolean;
+      inCombatOrGathering: boolean;
     }
   >();
   private externalMiningTimer = 0;
+  private armyMoveSpeed = 20;
+  private readonly _prevArmyPos = new THREE.Vector3();
+  private readonly _marchWaypoints: Array<{ x: number; z: number }> = Array.from(
+    { length: 24 },
+    () => ({ x: 0, z: 0 })
+  );
+  private _lastWaypointCount = 0;
+  private readonly _tacticalLinePointPool: THREE.Vector3[] = Array.from(
+    { length: 26 },
+    () => new THREE.Vector3()
+  );
+  private readonly _alliedLinePointPool: THREE.Vector3[] = Array.from(
+    { length: 26 },
+    () => new THREE.Vector3()
+  );
+  private readonly _marchSample = {
+    x: 0,
+    y: 0,
+    z: 0,
+    dirX: 0,
+    dirZ: 1,
+    endX: 0,
+    endZ: 0,
+    totalLen: 0,
+    curDist: 0,
+    segIdx: 0,
+  };
 
   // Selection ring indicator
   private selectionIndicator!: THREE.Mesh;
@@ -323,9 +449,13 @@ export class WorldMap {
   private tacticalLine!: THREE.Line;
 
   // Army State - Troops originate from User's "My Castle" gate
-  public armyState: 'IDLE' | 'MARCHING' | 'ATTACKING' | 'GATHERING' | 'RETURNING' = 'IDLE';
+  public armyState: 'IDLE' | 'MARCHING' | 'PATROL' | 'ATTACKING' | 'GATHERING' | 'RETURNING' = 'IDLE';
   public armyHomePos = new THREE.Vector3(1600, 10.0, 1551);
   public armyPos = new THREE.Vector3(1600, 10.0, 1551);
+  private armyRouteFrom: [number, number, number] = [1600, 10, 1551];
+  private armyRouteTo: [number, number, number] = [1600, 10, 1551];
+  private armyRouteDistTraveled = 0;
+  private armyRouteTotalLen = 1;
   private activeTarget: WorldEntity | null = null;
   private totalMarchDist = 0;
   private combatTimer = 0;
@@ -555,6 +685,9 @@ export class WorldMap {
   private onInsideKingdomStateChange?: (state: InsideKingdomState) => void;
   private onInnerKingdomPlotActivate?: (plotId: string, category: MergeBuildingCategory | 'keep') => void;
   private onCastlesUpdated?: (castles: CastleSpawnData[]) => void;
+  private onCastleModelStatusChange?: (status: { source: 'custom' | 'local' | 'procedural'; fileName?: string }) => void;
+  private onCavalryModelStatusChange?: (status: { source: 'custom' | 'local' | 'procedural'; fileName?: string }) => void;
+  private onAsset3DStatusChange?: (statusMap: Asset3DStatusMap) => void;
   private onSceneReady?: () => void;
   private hasNotifiedReady = false;
 
@@ -612,14 +745,83 @@ export class WorldMap {
   private myCastleAnchor: { x: number; y: number; z: number; scale: number } | null = null;
   private myCastlePortcullisGroup: THREE.Group | null = null;
   private myCastlePortcullisLift = 0;
+  private myCastleArchParent: THREE.Group | null = null;
+  private myCastleProceduralKeepGroup: THREE.Group | null = null;
+  private myCastleCustomGlbGroup: THREE.Group | null = null;
+  private castleArchSlots: Array<{
+    castleId: string;
+    faction: 'my' | 'alliance' | 'enemy';
+    scale: number;
+    archParent: THREE.Group;
+    proceduralKeepGroup: THREE.Group;
+    customGlbGroup: THREE.Group | null;
+  }> = [];
+  private myCastleLoadToken = 0;
+  private myCastleModelStatus: { source: 'custom' | 'local' | 'procedural'; fileName?: string } = {
+    source: 'procedural',
+  };
+  private cavalryLoadToken = 0;
+  private cavalryModelStatus: { source: 'custom' | 'local' | 'procedural'; fileName?: string } = {
+    source: 'procedural',
+  };
+  private cachedCavalryGlbBuffer: { buffer: ArrayBuffer; basePath: string } | null = null;
+  private troopUnit3DFactory: TroopUnit3DFactory | null = null;
+  private monster3DFactory: Monster3DFactory | null = null;
+  private asset3DStatusMap: Asset3DStatusMap = {};
+  private cachedAssetGlbBuffers = new Map<Custom3DModelSlotId, { buffer: ArrayBuffer; basePath: string }>();
+  private assetLoadTokens = new Map<Custom3DModelSlotId, number>();
+  private worldSlotTargets = new Map<
+    | 'congress'
+    | 'shrine_a'
+    | 'shrine_b'
+    | 'shrine_c'
+    | 'res_food'
+    | 'res_gold'
+    | 'res_stone'
+    | 'res_wood'
+    | 'res_iron'
+    | 'res_crystal',
+    Array<{ proceduralGroup: THREE.Group; customSlot: THREE.Group; scale?: number }>
+  >();
+  private worldCustomAssetTemplates = new Map<Custom3DModelSlotId, THREE.Group>();
+  private gltfLoader: GLTFLoader | null = null;
+  private dracoLoader: DRACOLoader | null = null;
   private myCastleLivingGroup = new THREE.Group();
+  private castleGarrisonGroup = new THREE.Group();
+  private cavalryGateGuardFactory: CavalryGateGuardFactory | null = null;
+  private castleCavalryGateGuards: Array<{
+    rig: CavalryGateGuardInstance;
+    phase: number;
+  }> = [];
+  private castleStationaryGarrison: Array<{
+    group: THREE.Group;
+    troopRig: TroopUnit3DInstance;
+    unitClass: FootUnitClass;
+    forwardX: number;
+    forwardZ: number;
+    phase: number;
+  }> = [];
+  private castleGarrisonPickables: THREE.Object3D[] = [];
+  private castleGarrisonHitGeo: THREE.BufferGeometry | null = null;
+  private castleGarrisonHitMat: THREE.MeshBasicMaterial | null = null;
+  private cavalryGuardParentCastleMap = new Map<string, string>();
+  private castleGarrisonSubgroups = new Map<string, THREE.Group>();
+  private castleGarrisonGuardsMeta = new Map<
+    string,
+    Array<{
+      entity: WorldEntity;
+      cavGroup: THREE.Group;
+      shadowMesh: THREE.Mesh;
+      ox: number;
+      oz: number;
+    }>
+  >();
+  private entityTagSprites = new Map<string, THREE.Sprite>();
   private worldGatePatrolGuards: Array<{
     group: THREE.Group;
-    leftLeg: THREE.Object3D;
-    rightLeg: THREE.Object3D;
-    leftArm: THREE.Object3D;
-    rightArm: THREE.Object3D;
+    sprite: THREE.Sprite;
     banner: THREE.Object3D | null;
+    unitClass: CombatUnitClass;
     waypoints: Array<[number, number]>;
     speed: number;
     progress: number;
@@ -631,11 +833,11 @@ export class WorldMap {
     waypoints: Array<[number, number]>;
     soldiers: Array<{
       group: THREE.Group;
-      leftLeg: THREE.Object3D;
-      rightLeg: THREE.Object3D;
-      leftArm: THREE.Object3D;
-      rightArm: THREE.Object3D;
+      sprite: THREE.Sprite | null;
+      cavalryRig: CavalryGateGuardInstance | null;
+      troopRig: TroopUnit3DInstance | null;
       banner: THREE.Object3D | null;
+      unitClass: CombatUnitClass;
       offsetX: number;
       offsetZ: number;
       phase: number;
@@ -676,6 +878,29 @@ export class WorldMap {
   private worldFireflyBasePos: Float32Array = new Float32Array(0);
   private worldFireflyPhase: Float32Array = new Float32Array(0);
   private worldFireflyPosAttr: THREE.BufferAttribute | null = null;
+  private monsterHomeRegistry = new Map<string, { homeX: number; homeZ: number }>();
+  private monsterAiMap = new Map<
+    string,
+    {
+      homeX: number;
+      homeZ: number;
+      phase: number;
+      patrolRadius: number;
+      leashRadius: number;
+      aggroRadius: number;
+      attackRange: number;
+      moveSpeed: number;
+      attackCooldown: number;
+      state: 'patrol' | 'chase' | 'attack' | 'return';
+      patrolAngle: number;
+      lungeTimer: number;
+    }
+  >();
+  private towerDefenseCooldowns = new Map<string, number>();
+  private towerScanTimer = 0;
+  private readonly _towerPos = new THREE.Vector3();
+  private readonly _towerTargetPos = new THREE.Vector3();
+  private readonly _aiProj = new THREE.Vector3();
 
   // Adaptive 60fps Quality Governor + Mobile Power Save Mode
   private qualityTier: 'high' | 'balanced' | 'performance' = 'high';
@@ -724,6 +949,9 @@ export class WorldMap {
     this.onInsideKingdomStateChange = options.onInsideKingdomStateChange;
     this.onInnerKingdomPlotActivate = options.onInnerKingdomPlotActivate;
     this.onCastlesUpdated = options.onCastlesUpdated;
+    this.onCastleModelStatusChange = options.onCastleModelStatusChange;
+    this.onCavalryModelStatusChange = options.onCavalryModelStatusChange;
+    this.onAsset3DStatusChange = options.onAsset3DStatusChange;
     this.onSceneReady = options.onSceneReady;
 
     this.sharedArrowGeo.rotateX(Math.PI / 2);
@@ -824,6 +1052,52 @@ export class WorldMap {
 
   private getGroundHeight(x: number, z: number): number {
     return this.terrainGenerator ? this.terrainGenerator.getHeightAt(x, z) : 10.0;
+  }
+
+  /**
+   * Unified walkable elevation for troops, gate patrols, tactical lines, and dust:
+   * respects terrain, all 8 Nile River stone arch bridges + approach ramps,
+   * and castle courtyard / south gatehouse / oak drawbridge / stone apron ramps.
+   */
+  private getWalkableGroundHeight(x: number, z: number): number {
+    let h = this.terrainGenerator ? this.terrainGenerator.getWalkableHeightAt(x, z) : 10.0;
+
+    for (let i = 0; i < this.castlesList.length; i++) {
+      const c = this.castlesList[i];
+      const cx = c.position[0];
+      const cz = c.position[2];
+      const s = c.isMyCastle ? 0.74 : c.faction === 'enemy' ? 0.65 : 0.6;
+      const relX = Math.abs(x - cx);
+      const relZ = z - cz;
+
+      if (relX > 9.4 * s || relZ < -8.8 * s || relZ > 14.4 * s) continue;
+
+      const cy = c.position[1];
+      let castleDeckY = h;
+      if (relZ <= 8.2 * s) {
+        // Inner courtyard cobble deck top (0.8*s + 0.65*s = 1.45*s)
+        castleDeckY = cy + 1.45 * s;
+      } else if (relX <= 4.1 * s) {
+        const tSide = 1 - THREE.MathUtils.smoothstep(relX, 2.6 * s, 4.1 * s);
+        if (relZ <= 11.4 * s) {
+          // Gatehouse threshold down onto lowered oak drawbridge planks (top = cy + 1.17*s)
+          const tThreshold = THREE.MathUtils.clamp((relZ - 8.2 * s) / (0.9 * s), 0, 1);
+          const bridgeTop = THREE.MathUtils.lerp(cy + 1.45 * s, cy + 1.17 * s, tThreshold);
+          castleDeckY = THREE.MathUtils.lerp(h, Math.max(h, bridgeTop), tSide);
+        } else {
+          // South stone approach apron smoothly descending from drawbridge (1.17*s) -> ground
+          const tRamp = THREE.MathUtils.clamp((relZ - 11.4 * s) / (3.0 * s), 0, 1);
+          const smoothRamp = tRamp * tRamp * (3 - 2 * tRamp);
+          const rampTop = THREE.MathUtils.lerp(cy + 1.17 * s, h, smoothRamp);
+          castleDeckY = THREE.MathUtils.lerp(h, Math.max(h, rampTop), tSide);
+        }
+      }
+      if (castleDeckY > h) {
+        h = castleDeckY;
+      }
+    }
+
+    return h;
   }
 
   private runWorldBuildStage(stage: number) {
@@ -961,6 +1235,8 @@ export class WorldMap {
       this.setAlliedRallyColumns(cols);
     }
 
+    this.syncSelectedTagVisibility();
+    void this.loadAllCustomAssetGlbSlots();
     this.onCastlesUpdated?.([...this.castlesList]);
   }
 
@@ -1028,6 +1304,38 @@ export class WorldMap {
       const pc = this.pendingConstructionPlots;
       this.pendingConstructionPlots = null;
       this.insideKingdom3D.syncConstructionPlots(pc.activePlotId, pc.queuedPlotIds);
+    }
+    if (this.cachedCavalryGlbBuffer) {
+      const maxAniso = Math.min(8, this.renderer?.capabilities?.getMaxAnisotropy?.() || 1);
+      void this.insideKingdom3D.applyCavalryGlbBuffer(
+        this.getGltfLoader(),
+        this.cachedCavalryGlbBuffer.buffer,
+        this.cachedCavalryGlbBuffer.basePath,
+        maxAniso
+      );
+    }
+    if (this.cachedAssetGlbBuffers.size > 0) {
+      const maxAniso = Math.min(8, this.renderer?.capabilities?.getMaxAnisotropy?.() || 1);
+      const loader = this.getGltfLoader();
+      this.cachedAssetGlbBuffers.forEach((entry, slotId) => {
+        if (slotId === 'infantry' || slotId === 'archer') {
+          void this.insideKingdom3D?.applyFootTroopGlbBuffer(
+            loader,
+            slotId,
+            entry.buffer,
+            entry.basePath,
+            maxAniso
+          );
+        } else if (ASSET_3D_SLOT_MAP[slotId]?.category === 'kingdom_buildings') {
+          void this.insideKingdom3D?.applyBuildingCategoryGlbBuffer(
+            loader,
+            slotId as MergeBuildingCategory,
+            entry.buffer,
+            entry.basePath,
+            maxAniso
+          );
+        }
+      });
     }
     return this.insideKingdom3D;
   }
@@ -1124,9 +1432,9 @@ export class WorldMap {
     this.sunLight.shadow.camera.bottom = -this.currentShadowHalfExtent;
     this.sunLight.shadow.camera.near = 10;
     this.sunLight.shadow.camera.far = 520;
-    this.sunLight.shadow.bias = -0.0004;
-    this.sunLight.shadow.normalBias = 0.035;
-    this.sunLight.shadow.radius = 2.4;
+    this.sunLight.shadow.bias = -0.0003;
+    this.sunLight.shadow.normalBias = 0.022;
+    this.sunLight.shadow.radius = 2.2;
     this.sunLight.target.position.set(WORLD_BOUNDS.CENTER_X, 10, WORLD_BOUNDS.CENTER_Z);
     this.sunLight.position.set(WORLD_BOUNDS.CENTER_X - 85, 148, WORLD_BOUNDS.CENTER_Z + 72);
     this.scene.add(this.sunLight);
@@ -1450,10 +1758,83 @@ export class WorldMap {
     this.atmosphereGroup.add(this.worldFireflyPoints);
   }
 
+  private ensureCavalryGateGuardFactory(): CavalryGateGuardFactory {
+    if (!this.cavalryGateGuardFactory) {
+      this.cavalryGateGuardFactory = new CavalryGateGuardFactory();
+    }
+    return this.cavalryGateGuardFactory;
+  }
+
+  private ensureTroopUnit3DFactory(): TroopUnit3DFactory {
+    if (!this.troopUnit3DFactory) {
+      this.troopUnit3DFactory = new TroopUnit3DFactory();
+    }
+    return this.troopUnit3DFactory;
+  }
+
+  private ensureMonster3DFactory(): Monster3DFactory {
+    if (!this.monster3DFactory) {
+      this.monster3DFactory = new Monster3DFactory();
+    }
+    return this.monster3DFactory;
+  }
+
+  private registerWorldSlotTarget(
+    slotId:
+      | 'congress'
+      | 'shrine_a'
+      | 'shrine_b'
+      | 'shrine_c'
+      | 'res_food'
+      | 'res_gold'
+      | 'res_stone'
+      | 'res_wood'
+      | 'res_iron'
+      | 'res_crystal',
+    proceduralGroup: THREE.Group,
+    customSlot: THREE.Group,
+    scale = 1
+  ) {
+    let list = this.worldSlotTargets.get(slotId);
+    if (!list) {
+      list = [];
+      this.worldSlotTargets.set(slotId, list);
+    }
+    // Prune detached groups if starter resources rebuilt
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (!list[i].proceduralGroup.parent) {
+        list.splice(i, 1);
+      }
+    }
+    list.push({ proceduralGroup, customSlot, scale });
+    const tmpl = this.worldCustomAssetTemplates.get(slotId);
+    if (tmpl) {
+      while (customSlot.children.length > 0) {
+        customSlot.remove(customSlot.children[0]);
+      }
+      const cloned = SkeletonUtils.clone(tmpl);
+      cloned.scale.setScalar(scale);
+      customSlot.add(cloned);
+      customSlot.visible = true;
+      proceduralGroup.visible = false;
+    }
+  }
+
   private rebuildMyCastleLivingDetails() {
     if (!this.myCastleAnchor) return;
     if (this.myCastleLivingGroup.parent !== this.atmosphereGroup) {
       this.atmosphereGroup.add(this.myCastleLivingGroup);
+    }
+    if (this.worldTrainSquad) {
+      for (let i = 0; i < this.worldTrainSquad.soldiers.length; i++) {
+        const s = this.worldTrainSquad.soldiers[i];
+        if (s.cavalryRig) {
+          this.cavalryGateGuardFactory?.removeInstance(s.cavalryRig);
+        }
+        if (s.troopRig) {
+          this.troopUnit3DFactory?.removeInstance(s.troopRig);
+        }
+      }
     }
     while (this.myCastleLivingGroup.children.length > 0) {
       this.myCastleLivingGroup.remove(this.myCastleLivingGroup.children[0]);
@@ -1465,175 +1846,81 @@ export class WorldMap {
 
     const { x: cx, y: cy, z: cz, scale: s } = this.myCastleAnchor;
     const mats = this.ensureRealisticMaterials();
-
-    const tunicMat = new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.72 });
-    const armorMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.55, metalness: 0.45 });
     const brassMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.3, metalness: 0.85 });
-    const skinMat = new THREE.MeshStandardMaterial({ color: 0xd9a077, roughness: 0.78 });
-    const spearMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.35, metalness: 0.75 });
+    const unitShadowMat = this.ensureUnitShadowMat();
+    const guardShadowGeo = new THREE.CircleGeometry(0.85, 14);
+    const poleGeo = new THREE.CylinderGeometry(0.04, 0.04, 3.2, 5);
+    const bannerGeo = new THREE.PlaneGeometry(0.95, 1.3);
 
-    const legGeo = new THREE.BoxGeometry(0.24, 0.62, 0.24);
-    const armGeo = new THREE.BoxGeometry(0.18, 0.56, 0.18);
-    const torsoGeo = new THREE.BoxGeometry(0.56, 0.7, 0.36);
-    const headGeo = new THREE.SphereGeometry(0.24, 8, 7);
-    const helmetGeo = new THREE.ConeGeometry(0.32, 0.28, 8);
-    const spearGeo = new THREE.CylinderGeometry(0.035, 0.035, 1.6, 5);
-    const shieldGeo = new THREE.CylinderGeometry(0.3, 0.3, 0.09, 8);
-    const poleGeo = new THREE.CylinderGeometry(0.04, 0.04, 2.8, 5);
-    const bannerGeo = new THREE.PlaneGeometry(0.85, 1.15);
-
-    const buildGuard = (isOfficer: boolean, withBanner = false) => {
+    const buildGuard = (unitClass: CombatUnitClass, isOfficer: boolean, withBanner = false) => {
       const g = new THREE.Group();
-      g.scale.setScalar(1.55);
 
-      const leftLeg = new THREE.Mesh(legGeo, armorMat);
-      leftLeg.position.set(-0.15, 0.31, 0);
-      leftLeg.castShadow = true;
-      g.add(leftLeg);
+      const shadowDisc = new THREE.Mesh(guardShadowGeo, unitShadowMat);
+      shadowDisc.rotation.x = -Math.PI / 2;
+      shadowDisc.position.y = 0.025;
+      if (unitClass === 'cavalry') shadowDisc.scale.set(1.22, 1.4, 1);
+      g.add(shadowDisc);
 
-      const rightLeg = new THREE.Mesh(legGeo, armorMat);
-      rightLeg.position.set(0.15, 0.31, 0);
-      rightLeg.castShadow = true;
-      g.add(rightLeg);
-
-      const torso = new THREE.Mesh(torsoGeo, tunicMat);
-      torso.position.y = 0.94;
-      torso.castShadow = true;
-      g.add(torso);
-
-      const leftArm = new THREE.Mesh(armGeo, tunicMat);
-      leftArm.position.set(-0.38, 0.94, 0);
-      const shield = new THREE.Mesh(shieldGeo, isOfficer ? brassMat : armorMat);
-      shield.rotation.z = Math.PI / 2;
-      shield.position.set(-0.08, -0.08, 0.16);
-      leftArm.add(shield);
-      g.add(leftArm);
-
-      const rightArm = new THREE.Mesh(armGeo, tunicMat);
-      rightArm.position.set(0.38, 0.94, 0);
-      const spear = new THREE.Mesh(spearGeo, spearMat);
-      spear.position.set(0.05, 0.28, 0.14);
-      rightArm.add(spear);
-      g.add(rightArm);
-
-      const head = new THREE.Mesh(headGeo, skinMat);
-      head.position.y = 1.48;
-      g.add(head);
-
-      const helmet = new THREE.Mesh(helmetGeo, isOfficer ? brassMat : armorMat);
-      helmet.position.y = 1.68;
-      g.add(helmet);
+      let cavalryRig: CavalryGateGuardInstance | null = null;
+      let troopRig: TroopUnit3DInstance | null = null;
+      if (unitClass === 'cavalry') {
+        cavalryRig = this.ensureCavalryGateGuardFactory().createGuard('my', isOfficer ? 1.05 : 0.94);
+        g.add(cavalryRig.group);
+      } else {
+        troopRig = this.ensureTroopUnit3DFactory().createUnit(
+          unitClass,
+          'my',
+          isOfficer ? 1.18 : 1.08
+        );
+        g.add(troopRig.group);
+      }
 
       let banner: THREE.Object3D | null = null;
       if (withBanner) {
         const pole = new THREE.Mesh(poleGeo, brassMat);
-        pole.position.set(-0.32, 1.5, -0.05);
+        pole.position.set(-0.55, 1.75, 0.12);
         g.add(pole);
 
         const flag = new THREE.Mesh(bannerGeo, mats.dragonBanner);
-        flag.position.set(-0.32, 2.38, -0.5);
+        flag.position.set(-0.55, 2.75, -0.35);
         flag.rotation.y = Math.PI / 2;
         flag.castShadow = true;
         g.add(flag);
         banner = flag;
       }
 
-      return { group: g, leftLeg, rightLeg, leftArm, rightArm, banner };
+      return { group: g, sprite: null as THREE.Sprite | null, cavalryRig, troopRig, banner, unitClass };
     };
 
-    // 1. Continuous Patrol Guards marching out My Castle's South Gatehouse & Drawbridge
-    const patrolDefs: Array<{
-      waypoints: Array<[number, number]>;
-      speed: number;
-      progress: number;
-      officer: boolean;
-      withBanner: boolean;
-    }> = [
-      {
-        waypoints: [
-          [cx - 0.7 * s, cz + 6.0 * s],
-          [cx - 0.7 * s, cz + 12.6 * s],
-          [cx - 5.2 * s, cz + 16.4 * s],
-          [cx - 5.2 * s, cz + 20.0 * s],
-          [cx + 0.6 * s, cz + 16.4 * s],
-          [cx + 0.6 * s, cz + 6.0 * s],
-        ],
-        speed: 0.054,
-        progress: 0.12,
-        officer: true,
-        withBanner: true,
-      },
-      {
-        waypoints: [
-          [cx + 0.8 * s, cz + 6.0 * s],
-          [cx + 0.8 * s, cz + 12.6 * s],
-          [cx + 5.4 * s, cz + 16.4 * s],
-          [cx + 5.4 * s, cz + 20.0 * s],
-          [cx - 0.6 * s, cz + 16.2 * s],
-          [cx - 0.6 * s, cz + 6.0 * s],
-        ],
-        speed: 0.05,
-        progress: 0.56,
-        officer: false,
-        withBanner: false,
-      },
-      {
-        waypoints: [
-          [cx, cz + 5.8 * s],
-          [cx - 0.7 * s, cz + 14.8 * s],
-          [cx - 0.7 * s, cz + 22.5 * s],
-          [cx + 0.8 * s, cz + 22.5 * s],
-          [cx + 0.8 * s, cz + 13.8 * s],
-          [cx, cz + 5.8 * s],
-        ],
-        speed: 0.046,
-        progress: 0.34,
-        officer: true,
-        withBanner: false,
-      },
-    ];
-
-    for (let i = 0; i < patrolDefs.length; i++) {
-      const def = patrolDefs[i];
-      const guard = buildGuard(def.officer, def.withBanner);
-      guard.group.position.set(def.waypoints[0][0], cy + 1.18 * s, def.waypoints[0][1]);
-      this.myCastleLivingGroup.add(guard.group);
-      this.worldGatePatrolGuards.push({
-        ...guard,
-        waypoints: def.waypoints,
-        speed: def.speed,
-        progress: def.progress,
-        phase: i * 1.55,
-      });
-    }
-
-    // 2. Train-Triggered 5-Unit Reinforcement Column emerging from My Castle South Gate
+    // 1. No troops wander outside any castle: gate guards & garrison are stationed inside/at the gate by rebuildAllCastleGarrisons()
+    // 2. Train-Triggered 5-Unit Combined-Arms Reinforcement Column musters inside courtyard up to South Gate (never wandering outside)
     const squadSoldiers: Array<{
       group: THREE.Group;
-      leftLeg: THREE.Object3D;
-      rightLeg: THREE.Object3D;
-      leftArm: THREE.Object3D;
-      rightArm: THREE.Object3D;
+      sprite: THREE.Sprite | null;
+      cavalryRig: CavalryGateGuardInstance | null;
+      troopRig: TroopUnit3DInstance | null;
       banner: THREE.Object3D | null;
+      unitClass: CombatUnitClass;
       offsetX: number;
       offsetZ: number;
       phase: number;
     }> = [];
-    const squadOffsets: Array<[number, number]> = [
-      [0, 0],
-      [-1.45, -1.6],
-      [1.45, -1.6],
-      [-1.45, -3.2],
-      [1.45, -3.2],
+    const squadOffsets: Array<{ x: number; z: number; unitClass: CombatUnitClass }> = [
+      { x: 0, z: 0, unitClass: 'infantry' },
+      { x: -1.45, z: -1.35, unitClass: 'cavalry' },
+      { x: 1.45, z: -1.35, unitClass: 'cavalry' },
+      { x: -1.25, z: -2.6, unitClass: 'archer' },
+      { x: 1.25, z: -2.6, unitClass: 'archer' },
     ];
     for (let i = 0; i < squadOffsets.length; i++) {
-      const g = buildGuard(i === 0, i === 0);
+      const so = squadOffsets[i];
+      const g = buildGuard(so.unitClass, i === 0, i === 0);
       g.group.visible = false;
       this.myCastleLivingGroup.add(g.group);
       squadSoldiers.push({
         ...g,
-        offsetX: squadOffsets[i][0],
-        offsetZ: squadOffsets[i][1],
+        offsetX: so.x,
+        offsetZ: so.z,
         phase: i * 1.15,
       });
     }
@@ -1641,10 +1928,9 @@ export class WorldMap {
       active: false,
       progress: 0,
       waypoints: [
-        [cx, cz + 5.6 * s],
-        [cx, cz + 12.8 * s],
-        [cx - 0.5 * s, cz + 19.6 * s],
-        [cx - 1.1 * s, cz + 27.5 * s],
+        [cx, cz + 4.4 * s],
+        [cx, cz + 7.2 * s],
+        [cx, cz + 9.2 * s],
       ],
       soldiers: squadSoldiers,
     };
@@ -1705,6 +1991,215 @@ export class WorldMap {
     }
   }
 
+  /**
+   * Station 2 Mounted 3D Cavalry Gate Guards (horse + armored rider + shield + lance weapon)
+   * and stationary Infantry + Archer garrison guards at EVERY castle gatehouse (My Castle, Alliance & Enemy).
+   * Troops remain vigilantly at their gate/courtyard posts and never wander outside.
+   */
+  private rebuildAllCastleGarrisons() {
+    if (this.castleGarrisonGroup.parent !== this.castlesGroup) {
+      this.castlesGroup.add(this.castleGarrisonGroup);
+    }
+
+    // Remove previous garrison pickables, unit entities, and tag sprites cleanly
+    for (const oldPick of this.castleGarrisonPickables) {
+      const idx = this.pickableObjects.indexOf(oldPick);
+      if (idx !== -1) this.pickableObjects.splice(idx, 1);
+    }
+    this.castleGarrisonPickables = [];
+    for (const guardId of this.cavalryGuardParentCastleMap.keys()) {
+      this.entitiesMap.delete(guardId);
+      const oldTag = this.entityTagSprites.get(guardId);
+      if (oldTag) {
+        oldTag.material.map?.dispose();
+        oldTag.material.dispose();
+        this.entityTagSprites.delete(guardId);
+      }
+    }
+    this.cavalryGuardParentCastleMap.clear();
+    this.castleGarrisonSubgroups.clear();
+    this.castleGarrisonGuardsMeta.clear();
+
+    while (this.castleGarrisonGroup.children.length > 0) {
+      this.castleGarrisonGroup.remove(this.castleGarrisonGroup.children[0]);
+    }
+    for (let i = 0; i < this.castleCavalryGateGuards.length; i++) {
+      this.cavalryGateGuardFactory?.removeInstance(this.castleCavalryGateGuards[i].rig);
+    }
+    this.castleCavalryGateGuards = [];
+    for (let i = 0; i < this.castleStationaryGarrison.length; i++) {
+      this.troopUnit3DFactory?.removeInstance(this.castleStationaryGarrison[i].troopRig);
+    }
+    this.castleStationaryGarrison = [];
+
+    this.ensureCavalryGateGuardFactory();
+    this.ensureTroopUnit3DFactory();
+    if (!this.castleGarrisonHitGeo) {
+      this.castleGarrisonHitGeo = new THREE.CylinderGeometry(1.35, 1.35, 4.1, 8);
+    }
+    if (!this.castleGarrisonHitMat) {
+      this.castleGarrisonHitMat = new THREE.MeshBasicMaterial({
+        visible: false,
+        transparent: true,
+        opacity: 0,
+      });
+    }
+
+    const unitShadowMat = this.ensureUnitShadowMat();
+    const guardShadowGeo = new THREE.CircleGeometry(0.85, 14);
+    const horseShadowGeo = new THREE.CircleGeometry(1.18, 16);
+
+    for (let cIdx = 0; cIdx < this.castlesList.length; cIdx++) {
+      const castle = this.castlesList[cIdx];
+      const cx = castle.position[0];
+      const cz = castle.position[2];
+      const isMine = castle.isMyCastle;
+      const isEnemy = castle.faction === 'enemy';
+      const s = isMine ? 0.74 : isEnemy ? 0.65 : 0.60;
+      const faction: GateGuardFaction = isMine ? 'my' : isEnemy ? 'enemy' : 'alliance';
+
+      const castleSubgroup = new THREE.Group();
+      castleSubgroup.position.set(cx, 0, cz);
+      this.castleGarrisonGroup.add(castleSubgroup);
+      this.castleGarrisonSubgroups.set(castle.id, castleSubgroup);
+      const guardMetaList: Array<{
+        entity: WorldEntity;
+        cavGroup: THREE.Group;
+        shadowMesh: THREE.Mesh;
+        ox: number;
+        oz: number;
+      }> = [];
+
+      // 1. Two 3D Mounted Cavalry Warriors facing straight outward (+Z) guarding the Front Gate
+      const cavGuardOffsets: Array<[number, number, number, 'west' | 'east']> = [
+        [-3.45 * s, 11.95 * s, 0, 'west'],
+        [3.45 * s, 11.95 * s, 0, 'east'],
+      ];
+      for (let gi = 0; gi < cavGuardOffsets.length; gi++) {
+        const [ox, oz, yaw, sideKey] = cavGuardOffsets[gi];
+        const gx = cx + ox;
+        const gz = cz + oz;
+        const gy = this.getWalkableGroundHeight(gx, gz);
+        const guardId = `${castle.id}-gate-cav-${sideKey}`;
+        const sideTitle = sideKey === 'west' ? 'West Gate Cavalry' : 'East Gate Cavalry';
+
+        const guardEntity: WorldEntity = {
+          id: guardId,
+          name: `${castle.name} · ${sideTitle}`,
+          category: 'unit',
+          type: 'cavalry_gate_guard',
+          subtype: 'thakuri_cavalry',
+          faction,
+          ownerFaction: isEnemy ? 'enemy' : 'alliance',
+          level: castle.level,
+          position: [gx, gy, gz],
+          radius: Math.max(1.8, 2.2 * s),
+          power: Math.round((castle.power || 120000) * 0.08),
+          description: `Mounted Thakuri Gate Cavalry armed with war lance, embossed shield, and waist khukuri guarding ${castle.name}.`,
+          actions: isEnemy ? ['scout', 'inspect'] : ['inspect'],
+        };
+        this.entitiesMap.set(guardId, guardEntity);
+        this.cavalryGuardParentCastleMap.set(guardId, castle.id);
+
+        const cavRig = this.cavalryGateGuardFactory.createGuard(faction, 1.22 * s);
+        cavRig.group.position.set(ox, gy, oz);
+        cavRig.group.rotation.y = yaw;
+        cavRig.group.userData = { gameEntity: guardEntity, parentCastleId: castle.id };
+        castleSubgroup.add(cavRig.group);
+        this.castleCavalryGateGuards.push({
+          rig: cavRig,
+          phase: cIdx * 1.13 + gi * 1.7,
+        });
+
+        const guardHit = new THREE.Mesh(this.castleGarrisonHitGeo, this.castleGarrisonHitMat);
+        guardHit.position.set(0, 2.05, 0);
+        guardHit.userData = {
+          gameEntity: guardEntity,
+          isGateGuardHit: true,
+          parentCastleId: castle.id,
+        };
+        cavRig.group.add(guardHit);
+        this.pickableObjects.push(guardHit);
+        this.castleGarrisonPickables.push(guardHit);
+
+        const guardBadge = this.createFloatingBadgeSprite(
+          `🐴 ${sideTitle.toUpperCase()}`,
+          `${castle.allianceTag} · LANCE & SHIELD · LV.${castle.level}`,
+          isMine
+            ? '🛡️ ROYAL GATE GUARD'
+            : isEnemy
+              ? '⚔️ HOSTILE GATE SENTINEL'
+              : '🛡️ ALLIED GATE GUARD',
+          isMine ? '#10b981' : isEnemy ? '#ef4444' : '#38bdf8',
+          isMine ? '#fde047' : isEnemy ? '#fca5a5' : '#93c5fd',
+          6.8,
+          2.1
+        );
+        guardBadge.position.set(0, 4.9, 0);
+        guardBadge.visible = false;
+        cavRig.group.add(guardBadge);
+        this.entityTagSprites.set(guardId, guardBadge);
+
+        const hShadow = new THREE.Mesh(horseShadowGeo, unitShadowMat);
+        hShadow.rotation.x = -Math.PI / 2;
+        hShadow.position.set(ox, gy + 0.04, oz);
+        hShadow.scale.set(0.95 * s, 1.35 * s, 1);
+        castleSubgroup.add(hShadow);
+
+        guardMetaList.push({
+          entity: guardEntity,
+          cavGroup: cavRig.group,
+          shadowMesh: hShadow,
+          ox,
+          oz,
+        });
+      }
+      this.castleGarrisonGuardsMeta.set(castle.id, guardMetaList);
+
+      // 2. Stationary 3D Infantry & Archer Garrison Troops guarding the outer gate flanks (never wandering outside)
+      const garrisonSlots: Array<{ ox: number; oz: number; unitClass: FootUnitClass; scaleFactor: number }> = [
+        { ox: -5.65 * s, oz: 11.35 * s, unitClass: 'infantry', scaleFactor: 1.08 },
+        { ox: 5.65 * s, oz: 11.35 * s, unitClass: 'infantry', scaleFactor: 1.08 },
+        { ox: -7.35 * s, oz: 10.45 * s, unitClass: 'archer', scaleFactor: 1.06 },
+        { ox: 7.35 * s, oz: 10.45 * s, unitClass: 'archer', scaleFactor: 1.06 },
+      ];
+
+      for (let si = 0; si < garrisonSlots.length; si++) {
+        const slot = garrisonSlots[si];
+        const gx = cx + slot.ox;
+        const gz = cz + slot.oz;
+        const gy = this.getWalkableGroundHeight(gx, gz);
+
+        const g = new THREE.Group();
+        g.position.set(slot.ox, gy, slot.oz);
+
+        const shadowDisc = new THREE.Mesh(guardShadowGeo, unitShadowMat);
+        shadowDisc.rotation.x = -Math.PI / 2;
+        shadowDisc.position.y = 0.03;
+        shadowDisc.scale.setScalar(0.9 * s);
+        g.add(shadowDisc);
+
+        const troopRig = this.ensureTroopUnit3DFactory().createUnit(
+          slot.unitClass,
+          faction,
+          slot.scaleFactor * (s / 0.74)
+        );
+        troopRig.group.rotation.y = 0;
+        g.add(troopRig.group);
+
+        castleSubgroup.add(g);
+        this.castleStationaryGarrison.push({
+          group: g,
+          troopRig,
+          unitClass: slot.unitClass,
+          forwardX: 0,
+          forwardZ: 1,
+          phase: cIdx * 0.87 + si * 1.31,
+        });
+      }
+    }
+  }
+
   private spawnWorldCastleDustPuff(x: number, y: number, z: number) {
     if (this.myCastleDustPool.length === 0) return;
     for (let i = 0; i < this.myCastleDustPool.length; i++) {
@@ -1744,13 +2239,7 @@ export class WorldMap {
     const p1 = waypoints[idx + 1];
     const nx = p0[0] + (p1[0] - p0[0]) * localT;
     const nz = p0[1] + (p1[1] - p0[1]) * localT;
-
-    const { y: cy, z: cz, scale: s } = this.myCastleAnchor;
-    const relZ = nz - cz;
-    const groundY = this.getGroundHeight(nx, nz);
-    const bridgeY = cy + 1.18 * s;
-    const bridgeBlend = THREE.MathUtils.clamp(1 - (relZ - 11.2 * s) / (2.5 * s), 0, 1);
-    const ny = THREE.MathUtils.lerp(groundY, Math.max(groundY, bridgeY), bridgeBlend);
+    const ny = this.getWalkableGroundHeight(nx, nz);
 
     outObj.position.set(nx, ny, nz);
     const dx = p1[0] - p0[0];
@@ -1826,7 +2315,21 @@ export class WorldMap {
     });
     const sprite = new THREE.Sprite(mat);
     sprite.scale.set(scaleWidth, scaleHeight, 1);
+    sprite.visible = false;
     return sprite;
+  }
+
+  private syncSelectedTagVisibility(): void {
+    const selectedId = this.selectedEntity && !this.selectedEntity.isDefeated ? this.selectedEntity.id : null;
+    this.entityTagSprites.forEach((sprite, id) => {
+      if (selectedId === null) {
+        sprite.visible = false;
+        return;
+      }
+      const parentCastleId = this.cavalryGuardParentCastleMap.get(id);
+      sprite.visible =
+        id === selectedId || (parentCastleId !== undefined && parentCastleId === selectedId);
+    });
   }
 
   private initKingdomBuildings() {
@@ -2079,6 +2582,11 @@ export class WorldMap {
       });
 
       this.buildingsGroup.add(citadelGroup);
+      const congressCustomSlot = new THREE.Group();
+      congressCustomSlot.visible = false;
+      citadelGroup.add(congressCustomSlot);
+      this.registerWorldSlotTarget('congress', congressBodyGroup, congressCustomSlot, 1.0);
+      this.entityTagSprites.set(congressPlot.id, citadelBadge);
       this.buildingConquestRefs.set(congressPlot.id, {
         crystalMeshes: congressCrystalMeshes,
         neutralCrystalMats: congressCrystalMeshes.map((m) => m.material as THREE.Material),
@@ -2733,6 +3241,11 @@ export class WorldMap {
       rootGroup.add(badge);
 
       this.buildingsGroup.add(rootGroup);
+      const shrineCustomSlot = new THREE.Group();
+      shrineCustomSlot.visible = false;
+      rootGroup.add(shrineCustomSlot);
+      this.registerWorldSlotTarget(tierKey, archGroup, shrineCustomSlot, preset.scale);
+      this.entityTagSprites.set(site.id, badge);
       // Keep crystalMeshes empty on shrines so captured shrines preserve Purple/Red/Blue crystals
       // while turning the ground ring & floating badge emerald green.
       this.buildingConquestRefs.set(site.id, {
@@ -2893,9 +3406,12 @@ export class WorldMap {
   private ensureRealisticMaterials() {
     if (this.sharedMats) return this.sharedMats;
 
-    const stoneTex = createStoneBrickTexture();
+    const ashlarStoneTex = createHimalayanAshlarStoneTexture();
+    const ashlarNormalTex = createHimalayanAshlarNormalMap();
     const woodTex = createWoodPlankTexture();
     const roofTex = createRoofTileTexture();
+    const pagodaRoofTex = createPagodaShingleRoofTexture();
+    const pagodaRoofNormTex = createPagodaRoofNormalMap();
     const graniteTex = createGraniteQuarryTexture();
     const barkTex = createTimberBarkTexture();
     const logEndTex = createLogEndGrainTexture();
@@ -2903,13 +3419,22 @@ export class WorldMap {
     const wheatTex = createWheatCropTexture();
     const goldRockTex = createGoldOreRockTexture();
     const plasterTex = createCastlePlasterTexture();
+    const newariPlasterTex = createNewariWhitePlasterTexture();
+    const newariDoorTex = createNewariCarvedWoodDoorTexture();
     const dragonBannerTex = createDragonBannerTexture();
+    const nepaleseCrestBannerTex = createNepaleseCrestBannerTexture();
+    const nepalesePennantTex = createNepaleseDoublePennantTexture();
+    const crimsonDrapeTex = createCrimsonTempleDrapeTexture();
+    const prayerFlagTex = createPrayerFlagTexture();
 
     const maxAniso = this.renderer ? Math.min(8, this.renderer.capabilities.getMaxAnisotropy()) : 4;
     for (const tex of [
-      stoneTex,
+      ashlarStoneTex,
+      ashlarNormalTex,
       woodTex,
       roofTex,
+      pagodaRoofTex,
+      pagodaRoofNormTex,
       graniteTex,
       barkTex,
       logEndTex,
@@ -2917,53 +3442,97 @@ export class WorldMap {
       wheatTex,
       goldRockTex,
       plasterTex,
+      newariPlasterTex,
+      newariDoorTex,
       dragonBannerTex,
+      nepaleseCrestBannerTex,
+      nepalesePennantTex,
+      crimsonDrapeTex,
+      prayerFlagTex,
     ]) {
       tex.anisotropy = maxAniso;
     }
 
     this.sharedMats = {
       castleStone: new THREE.MeshStandardMaterial({
-        map: stoneTex,
-        color: 0xd6d3cd,
-        roughness: 0.86,
-        metalness: 0.05,
+        map: ashlarStoneTex,
+        normalMap: ashlarNormalTex,
+        normalScale: new THREE.Vector2(1.2, 1.2),
+        color: 0xe6e1d6,
+        roughness: 0.88,
+        metalness: 0.03,
+        envMapIntensity: 0.22,
       }),
       castleDarkStone: new THREE.MeshStandardMaterial({
-        map: graniteTex,
-        color: 0x646b73,
+        map: ashlarStoneTex,
+        normalMap: ashlarNormalTex,
+        normalScale: new THREE.Vector2(1.05, 1.05),
+        color: 0x9c968b,
         roughness: 0.9,
-        metalness: 0.06,
+        metalness: 0.04,
+        envMapIntensity: 0.2,
       }),
       castlePlaster: new THREE.MeshStandardMaterial({
         map: plasterTex,
-        color: 0xf1ece1,
-        roughness: 0.82,
+        color: 0xdfd8ca,
+        roughness: 0.86,
         metalness: 0.02,
+        envMapIntensity: 0.24,
+      }),
+      newariPlaster: new THREE.MeshStandardMaterial({
+        map: newariPlasterTex,
+        color: 0xeae2d2,
+        roughness: 0.84,
+        metalness: 0.02,
+        envMapIntensity: 0.24,
       }),
       castleTimber: new THREE.MeshStandardMaterial({
         map: woodTex,
-        color: 0x8b5a2b,
-        roughness: 0.78,
+        color: 0x7e5028,
+        roughness: 0.8,
         metalness: 0.04,
+        envMapIntensity: 0.26,
+      }),
+      newariDarkTimber: new THREE.MeshStandardMaterial({
+        map: woodTex,
+        color: 0x5c3319,
+        roughness: 0.76,
+        metalness: 0.05,
+        envMapIntensity: 0.26,
       }),
       myCastleRoof: new THREE.MeshStandardMaterial({
         map: roofTex,
         color: 0xb43b2a,
         roughness: 0.62,
         metalness: 0.12,
+        envMapIntensity: 0.35,
+      }),
+      pagodaShingleRoof: new THREE.MeshStandardMaterial({
+        map: pagodaRoofTex,
+        normalMap: pagodaRoofNormTex,
+        normalScale: new THREE.Vector2(1.15, 1.15),
+        color: 0xebe4da,
+        roughness: 0.74,
+        metalness: 0.05,
+        envMapIntensity: 0.25,
       }),
       allianceRoof: new THREE.MeshStandardMaterial({
         map: roofTex,
+        normalMap: pagodaRoofNormTex,
+        normalScale: new THREE.Vector2(0.65, 0.65),
         color: 0x3b6ea5,
         roughness: 0.58,
         metalness: 0.16,
+        envMapIntensity: 0.4,
       }),
       enemyRoof: new THREE.MeshStandardMaterial({
         map: roofTex,
+        normalMap: pagodaRoofNormTex,
+        normalScale: new THREE.Vector2(0.65, 0.65),
         color: 0x991b1b,
         roughness: 0.56,
         metalness: 0.2,
+        envMapIntensity: 0.4,
       }),
       wroughtIron: new THREE.MeshStandardMaterial({
         color: 0x2a3038,
@@ -2974,6 +3543,43 @@ export class WorldMap {
         color: 0xd4a438,
         roughness: 0.28,
         metalness: 0.88,
+      }),
+      gildedGoldTrim: new THREE.MeshStandardMaterial({
+        color: 0xebb634,
+        emissive: 0x7c4a03,
+        emissiveIntensity: 0.34,
+        roughness: 0.32,
+        metalness: 0.65,
+        envMapIntensity: 0.95,
+      }),
+      crimsonTempleDrape: new THREE.MeshStandardMaterial({
+        map: crimsonDrapeTex,
+        color: 0xf1ece6,
+        roughness: 0.72,
+        metalness: 0.04,
+        side: THREE.DoubleSide,
+        envMapIntensity: 0.26,
+      }),
+      newariGateDoor: new THREE.MeshStandardMaterial({
+        map: newariDoorTex,
+        color: 0xf5efe6,
+        roughness: 0.66,
+        metalness: 0.1,
+        envMapIntensity: 0.3,
+      }),
+      stupaWhitewash: new THREE.MeshStandardMaterial({
+        color: 0xe4ddd0,
+        roughness: 0.84,
+        metalness: 0.02,
+        envMapIntensity: 0.24,
+      }),
+      courtyardBlossom: new THREE.MeshStandardMaterial({
+        color: 0xec4899,
+        emissive: 0x831843,
+        emissiveIntensity: 0.16,
+        roughness: 0.84,
+        metalness: 0.02,
+        envMapIntensity: 0.25,
       }),
       warmWindow: new THREE.MeshStandardMaterial({
         color: 0xfbbf24,
@@ -2996,6 +3602,30 @@ export class WorldMap {
         map: dragonBannerTex,
         side: THREE.DoubleSide,
         roughness: 0.65,
+        envMapIntensity: 0.3,
+      }),
+      nepaleseWallBanner: new THREE.MeshStandardMaterial({
+        map: nepaleseCrestBannerTex,
+        color: 0xf5f0eb,
+        side: THREE.DoubleSide,
+        roughness: 0.7,
+        envMapIntensity: 0.28,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      }),
+      nepalesePennantFlag: new THREE.MeshStandardMaterial({
+        map: nepalesePennantTex,
+        alphaTest: 0.45,
+        side: THREE.DoubleSide,
+        roughness: 0.66,
+        envMapIntensity: 0.3,
+      }),
+      prayerFlagStrip: new THREE.MeshStandardMaterial({
+        map: prayerFlagTex,
+        side: THREE.DoubleSide,
+        roughness: 0.74,
+        envMapIntensity: 0.28,
       }),
       allianceBanner: new THREE.MeshStandardMaterial({
         color: 0x1d4ed8,
@@ -3016,8 +3646,10 @@ export class WorldMap {
         metalness: 0.05,
       }),
       cutStoneBlock: new THREE.MeshStandardMaterial({
-        map: stoneTex,
-        color: 0xcbd5e1,
+        map: ashlarStoneTex,
+        normalMap: ashlarNormalTex,
+        normalScale: new THREE.Vector2(0.75, 0.75),
+        color: 0xd8dce2,
         roughness: 0.82,
         metalness: 0.05,
       }),
@@ -3144,11 +3776,16 @@ export class WorldMap {
       this.entitiesMap.delete(c.id);
       this.buildingMeshesMap.delete(c.id);
       this.castleBadgeRefs.delete(c.id);
+      this.entityTagSprites.delete(c.id);
       this.castleBurningMap.delete(c.id);
     }
     this.castleShadowEntries.length = 0;
     this.myCastlePortcullisGroup = null;
     this.myCastlePortcullisLift = 0;
+    this.disposeCustomCastleGlbGroup();
+    this.castleArchSlots.length = 0;
+    this.myCastleArchParent = null;
+    this.myCastleProceduralKeepGroup = null;
 
     while (this.castlesGroup.children.length > 0) {
       const child = this.castlesGroup.children[0];
@@ -3213,19 +3850,202 @@ export class WorldMap {
       castleBodyGroup.userData = {
         isCastleBody: true,
         phase: castleIdx * 1.27,
-        breathAmp: isMine ? 0.013 : 0.014,
-        swayAmp: isMine ? 0.0055 : 0.0065,
+        breathAmp: 0,
+        swayAmp: 0,
         speed: isMine ? 1.1 : 1.25,
       };
       cGroup.add(castleBodyGroup);
 
-      // 1. Terrain-flush stepped stone foundation plinth + courtyard cobble deck
-      addPart(castleBodyGroup, new THREE.CylinderGeometry(12.2 * s, 13.8 * s, 2.2 * s, 8), mats.castleDarkStone, 0, 0.1 * s, 0);
-      addPart(castleBodyGroup, new THREE.BoxGeometry(17.2 * s, 1.3 * s, 17.2 * s), mats.castleStone, 0, 0.8 * s, 0);
+      // Keep the octagonal plinth, South drawbridge, portcullis, fire braziers & faction banners
+      // separate from the procedural keep + walls so an uploaded/local GLB replaces every castle cleanly.
+      const keepArchGroup = new THREE.Group();
+      castleBodyGroup.add(keepArchGroup);
+      this.castleArchSlots.push({
+        castleId: castle.id,
+        faction: isMine ? 'my' : isEnemy ? 'enemy' : 'alliance',
+        scale: s,
+        archParent: castleBodyGroup,
+        proceduralKeepGroup: keepArchGroup,
+        customGlbGroup: null,
+      });
+      if (isMine) {
+        this.myCastleArchParent = castleBodyGroup;
+        this.myCastleProceduralKeepGroup = keepArchGroup;
+      }
 
-      // South entrance stone steps + bridge approach apron
-      addPart(castleBodyGroup, new THREE.BoxGeometry(5.6 * s, 0.9 * s, 3.2 * s), mats.castleDarkStone, 0, 0.45 * s, 9.8 * s);
-      addPart(castleBodyGroup, new THREE.BoxGeometry(4.4 * s, 0.45 * s, 2.4 * s), mats.castleStone, 0, 0.22 * s, 11.6 * s);
+      // Architectural helper builders for the Himalayan Pagoda Fortress Citadel
+      const addPagodaRoofTier = (
+        parent: THREE.Object3D,
+        radius: number,
+        height: number,
+        y: number,
+        x = 0,
+        z = 0
+      ) => {
+        const eavesTrim = addPart(
+          parent,
+          new THREE.BoxGeometry(radius * 1.54, 0.22 * s, radius * 1.54),
+          mats.gildedGoldTrim,
+          x,
+          y - height * 0.46,
+          z
+        );
+        eavesTrim.castShadow = true;
+        const bracketCollar = addPart(
+          parent,
+          new THREE.BoxGeometry(radius * 1.24, 0.34 * s, radius * 1.24),
+          mats.newariDarkTimber,
+          x,
+          y - height * 0.56,
+          z
+        );
+        bracketCollar.castShadow = true;
+        const skirt = addPart(
+          parent,
+          new THREE.ConeGeometry(radius * 1.12, height * 0.52, 4),
+          mats.pagodaShingleRoof,
+          x,
+          y - height * 0.2,
+          z
+        );
+        skirt.rotation.y = Math.PI / 4;
+        const crown = addPart(
+          parent,
+          new THREE.ConeGeometry(radius * 0.86, height * 0.82, 4),
+          mats.pagodaShingleRoof,
+          x,
+          y + height * 0.16,
+          z
+        );
+        crown.rotation.y = Math.PI / 4;
+      };
+
+      const addGoldenGajur = (
+        parent: THREE.Object3D,
+        x: number,
+        y: number,
+        z: number,
+        gScale = 1
+      ) => {
+        addPart(
+          parent,
+          new THREE.BoxGeometry(0.68 * s * gScale, 0.28 * s * gScale, 0.68 * s * gScale),
+          mats.gildedGoldTrim,
+          x,
+          y,
+          z
+        );
+        addPart(
+          parent,
+          new THREE.SphereGeometry(0.32 * s * gScale, 10, 8),
+          mats.gildedGoldTrim,
+          x,
+          y + 0.34 * s * gScale,
+          z
+        );
+        addPart(
+          parent,
+          new THREE.CylinderGeometry(0.04 * s * gScale, 0.16 * s * gScale, 0.85 * s * gScale, 8),
+          mats.gildedGoldTrim,
+          x,
+          y + 0.85 * s * gScale,
+          z
+        );
+      };
+
+      const addPennantFlag = (
+        parent: THREE.Object3D,
+        x: number,
+        y: number,
+        z: number,
+        poleH: number,
+        flagW: number,
+        flagH: number,
+        phase: number
+      ) => {
+        addPart(
+          parent,
+          new THREE.CylinderGeometry(0.05 * s, 0.07 * s, poleH, 6),
+          mats.gildedGoldTrim,
+          x,
+          y + poleH * 0.5,
+          z
+        );
+        const fGeo = new THREE.PlaneGeometry(flagW, flagH);
+        fGeo.translate(flagW * 0.5, 0, 0);
+        const flagMesh = new THREE.Mesh(fGeo, mats.nepalesePennantFlag);
+        flagMesh.position.set(x, y + poleH - flagH * 0.52, z);
+        flagMesh.castShadow = true;
+        flagMesh.userData = { isDragonBanner: true, phase };
+        parent.add(flagMesh);
+      };
+
+      const addWallCrestBanner = (
+        parent: THREE.Object3D,
+        x: number,
+        y: number,
+        z: number,
+        w: number,
+        h: number,
+        rotY = 0
+      ) => {
+        const bMesh = addPart(parent, new THREE.PlaneGeometry(w, h), mats.nepaleseWallBanner, x, y, z);
+        bMesh.rotation.y = rotY;
+        bMesh.castShadow = false;
+        addPart(parent, new THREE.BoxGeometry(w * 1.12, 0.12 * s, 0.12 * s), mats.gildedGoldTrim, x, y + h * 0.5, z).rotation.y = rotY;
+      };
+
+      const addGuardianLion = (parent: THREE.Object3D, x: number, z: number, lScale = 1) => {
+        const p = s * lScale;
+        addPart(parent, new THREE.BoxGeometry(1.45 * p, 0.42 * p, 1.45 * p), mats.castleDarkStone, x, 0.35 * p, z);
+        addPart(parent, new THREE.BoxGeometry(1.15 * p, 0.65 * p, 1.15 * p), mats.castleStone, x, 0.86 * p, z);
+        // Sculpted pale stone guardian lion seated atop pedestal
+        addPart(parent, new THREE.BoxGeometry(0.68 * p, 0.72 * p, 0.85 * p), mats.stupaWhitewash, x, 1.54 * p, z - 0.04 * p);
+        addPart(parent, new THREE.SphereGeometry(0.42 * p, 8, 8), mats.stupaWhitewash, x, 2.04 * p, z + 0.16 * p);
+        addPart(parent, new THREE.BoxGeometry(0.32 * p, 0.24 * p, 0.32 * p), mats.stupaWhitewash, x, 1.98 * p, z + 0.48 * p);
+        for (const px of [-0.2 * p, 0.2 * p]) {
+          addPart(parent, new THREE.CylinderGeometry(0.11 * p, 0.12 * p, 0.68 * p, 6), mats.stupaWhitewash, x + px, 1.5 * p, z + 0.34 * p);
+        }
+      };
+
+      const addCourtyardStupa = (parent: THREE.Object3D, x: number, y: number, z: number, stScale = 1) => {
+        const p = s * stScale;
+        addPart(parent, new THREE.BoxGeometry(2.3 * p, 0.48 * p, 2.3 * p), mats.castleDarkStone, x, y + 0.24 * p, z);
+        addPart(parent, new THREE.BoxGeometry(1.85 * p, 0.45 * p, 1.85 * p), mats.stupaWhitewash, x, y + 0.7 * p, z);
+        addPart(parent, new THREE.SphereGeometry(0.84 * p, 12, 10), mats.stupaWhitewash, x, y + 1.42 * p, z);
+        addPart(parent, new THREE.CylinderGeometry(0.88 * p, 0.88 * p, 0.2 * p, 12), mats.crimsonTempleDrape, x, y + 1.04 * p, z);
+        addGoldenGajur(parent, x, y + 2.24 * p, z, 1.15 * stScale);
+      };
+
+      // 1. Terrain-flush stepped stone foundation plinth + courtyard cobble deck
+      addPart(castleBodyGroup, new THREE.CylinderGeometry(12.6 * s, 14.2 * s, 2.2 * s, 8), mats.castleDarkStone, 0, 0.1 * s, 0);
+      addPart(keepArchGroup, new THREE.BoxGeometry(17.2 * s, 1.3 * s, 17.2 * s), mats.castleStone, 0, 0.8 * s, 0);
+
+      // South entrance stepped stone stairs + bridge approach apron
+      if (isMine) {
+        addPart(castleBodyGroup, new THREE.BoxGeometry(5.6 * s, 0.9 * s, 3.0 * s), mats.castleDarkStone, 0, 0.45 * s, 9.7 * s);
+        addPart(castleBodyGroup, new THREE.BoxGeometry(4.8 * s, 0.68 * s, 1.1 * s), mats.castleStone, 0, 0.36 * s, 11.15 * s);
+        addPart(castleBodyGroup, new THREE.BoxGeometry(4.6 * s, 0.42 * s, 1.0 * s), mats.castleStone, 0, 0.21 * s, 12.05 * s);
+        // Perimeter mossy boulders & alpine pine clusters framing the stone fortress plinth
+        for (const [bx, bz, br] of [
+          [-10.4, 8.8, 1.05],
+          [10.4, 8.8, 1.0],
+          [-10.6, -8.6, 1.15],
+          [10.6, -8.6, 1.1],
+          [-10.8, 0.8, 0.95],
+          [10.8, 0.8, 0.95],
+        ]) {
+          addPart(castleBodyGroup, new THREE.DodecahedronGeometry(br * s, 0), mats.graniteRock, bx * s, 0.55 * s, bz * s);
+          const pTrunkX = (bx + (bx > 0 ? 0.9 : -0.9)) * s;
+          const pTrunkZ = (bz + 1.0) * s;
+          addPart(castleBodyGroup, new THREE.CylinderGeometry(0.16 * s, 0.24 * s, 1.1 * s, 6), mats.timberBark, pTrunkX, 0.65 * s, pTrunkZ);
+          addPart(castleBodyGroup, new THREE.ConeGeometry(0.95 * s, 1.7 * s, 7), mats.pineFoliageDark, pTrunkX, 1.85 * s, pTrunkZ);
+          addPart(castleBodyGroup, new THREE.ConeGeometry(0.68 * s, 1.35 * s, 7), mats.pineFoliageMid, pTrunkX, 2.75 * s, pTrunkZ);
+        }
+      } else {
+        addPart(castleBodyGroup, new THREE.BoxGeometry(5.6 * s, 0.9 * s, 3.2 * s), mats.castleDarkStone, 0, 0.45 * s, 9.8 * s);
+        addPart(castleBodyGroup, new THREE.BoxGeometry(4.4 * s, 0.45 * s, 2.4 * s), mats.castleStone, 0, 0.22 * s, 11.6 * s);
+      }
 
       // 2. Perimeter Stone Curtain Walls + Timber Hoarding + Individual Crenellation Merlons
       const wallH = 3.8 * s;
@@ -3234,136 +4054,286 @@ export class WorldMap {
       const halfSpan = 7.4 * s;
 
       // North, West, East full curtain walls
-      addPart(castleBodyGroup, new THREE.BoxGeometry(wallSpan, wallH, wallThick), mats.castleStone, 0, 1.45 * s + wallH / 2, -halfSpan);
-      addPart(castleBodyGroup, new THREE.BoxGeometry(wallThick, wallH, wallSpan), mats.castleStone, -halfSpan, 1.45 * s + wallH / 2, 0);
-      addPart(castleBodyGroup, new THREE.BoxGeometry(wallThick, wallH, wallSpan), mats.castleStone, halfSpan, 1.45 * s + wallH / 2, 0);
+      addPart(keepArchGroup, new THREE.BoxGeometry(wallSpan, wallH, wallThick), mats.castleStone, 0, 1.45 * s + wallH / 2, -halfSpan);
+      addPart(keepArchGroup, new THREE.BoxGeometry(wallThick, wallH, wallSpan), mats.castleStone, -halfSpan, 1.45 * s + wallH / 2, 0);
+      addPart(keepArchGroup, new THREE.BoxGeometry(wallThick, wallH, wallSpan), mats.castleStone, halfSpan, 1.45 * s + wallH / 2, 0);
       // South curtain wall split left & right of Gatehouse
-      addPart(castleBodyGroup, new THREE.BoxGeometry(4.6 * s, wallH, wallThick), mats.castleStone, -5.1 * s, 1.45 * s + wallH / 2, halfSpan);
-      addPart(castleBodyGroup, new THREE.BoxGeometry(4.6 * s, wallH, wallThick), mats.castleStone, 5.1 * s, 1.45 * s + wallH / 2, halfSpan);
+      addPart(keepArchGroup, new THREE.BoxGeometry(4.6 * s, wallH, wallThick), mats.castleStone, -5.1 * s, 1.45 * s + wallH / 2, halfSpan);
+      addPart(keepArchGroup, new THREE.BoxGeometry(4.6 * s, wallH, wallThick), mats.castleStone, 5.1 * s, 1.45 * s + wallH / 2, halfSpan);
 
       // Timber parapet walkway ledges inside walls
-      addPart(castleBodyGroup, new THREE.BoxGeometry(13.6 * s, 0.28 * s, 1.1 * s), mats.castleTimber, 0, 4.9 * s, -6.4 * s);
-      addPart(castleBodyGroup, new THREE.BoxGeometry(1.1 * s, 0.28 * s, 13.6 * s), mats.castleTimber, -6.4 * s, 4.9 * s, 0);
-      addPart(castleBodyGroup, new THREE.BoxGeometry(1.1 * s, 0.28 * s, 13.6 * s), mats.castleTimber, 6.4 * s, 4.9 * s, 0);
+      addPart(keepArchGroup, new THREE.BoxGeometry(13.6 * s, 0.28 * s, 1.1 * s), mats.castleTimber, 0, 4.9 * s, -6.4 * s);
+      addPart(keepArchGroup, new THREE.BoxGeometry(1.1 * s, 0.28 * s, 13.6 * s), mats.castleTimber, -6.4 * s, 4.9 * s, 0);
+      addPart(keepArchGroup, new THREE.BoxGeometry(1.1 * s, 0.28 * s, 13.6 * s), mats.castleTimber, 6.4 * s, 4.9 * s, 0);
 
       // Stone merlons (battlement teeth) along curtain wall tops
       for (let m = -5.2; m <= 5.2; m += 2.6) {
-        addPart(castleBodyGroup, new THREE.BoxGeometry(1.1 * s, 0.9 * s, 0.85 * s), mats.castleDarkStone, m * s, 5.65 * s, -halfSpan);
-        addPart(castleBodyGroup, new THREE.BoxGeometry(0.85 * s, 0.9 * s, 1.1 * s), mats.castleDarkStone, -halfSpan, 5.65 * s, m * s);
-        addPart(castleBodyGroup, new THREE.BoxGeometry(0.85 * s, 0.9 * s, 1.1 * s), mats.castleDarkStone, halfSpan, 5.65 * s, m * s);
+        addPart(keepArchGroup, new THREE.BoxGeometry(1.1 * s, 0.9 * s, 0.85 * s), mats.castleDarkStone, m * s, 5.65 * s, -halfSpan);
+        addPart(keepArchGroup, new THREE.BoxGeometry(0.85 * s, 0.9 * s, 1.1 * s), mats.castleDarkStone, -halfSpan, 5.65 * s, m * s);
+        addPart(keepArchGroup, new THREE.BoxGeometry(0.85 * s, 0.9 * s, 1.1 * s), mats.castleDarkStone, halfSpan, 5.65 * s, m * s);
+      }
+      if (isMine) {
+        for (const sx of [-5.2 * s, 5.2 * s]) {
+          addPart(keepArchGroup, new THREE.BoxGeometry(1.1 * s, 0.9 * s, 0.85 * s), mats.castleDarkStone, sx, 5.65 * s, halfSpan);
+        }
+        // Hanging vertical crimson Nepalese crest banners along outer stone curtain walls
+        addWallCrestBanner(keepArchGroup, -4.9 * s, 3.45 * s, halfSpan + 0.78 * s, 1.35 * s, 2.55 * s, 0);
+        addWallCrestBanner(keepArchGroup, 4.9 * s, 3.45 * s, halfSpan + 0.78 * s, 1.35 * s, 2.55 * s, 0);
+        addWallCrestBanner(keepArchGroup, -halfSpan - 0.78 * s, 3.45 * s, 0, 1.35 * s, 2.55 * s, -Math.PI / 2);
+        addWallCrestBanner(keepArchGroup, halfSpan + 0.78 * s, 3.45 * s, 0, 1.35 * s, 2.55 * s, Math.PI / 2);
       }
 
-      // 3. Grand Twin-Tower South Gatehouse + Recessed Archway + Iron Portcullis + Oak Drawbridge
-      addPart(castleBodyGroup, new THREE.CylinderGeometry(1.45 * s, 1.65 * s, 6.8 * s, 8), mats.castleStone, -2.55 * s, 3.8 * s, 8.0 * s);
-      addPart(castleBodyGroup, new THREE.CylinderGeometry(1.45 * s, 1.65 * s, 6.8 * s, 8), mats.castleStone, 2.55 * s, 3.8 * s, 8.0 * s);
-      addPart(castleBodyGroup, new THREE.ConeGeometry(1.9 * s, 2.5 * s, 8), roofMat, -2.55 * s, 8.3 * s, 8.0 * s);
-      addPart(castleBodyGroup, new THREE.ConeGeometry(1.9 * s, 2.5 * s, 8), roofMat, 2.55 * s, 8.3 * s, 8.0 * s);
-      // Gatehouse bridge span & upper watch gallery
-      addPart(castleBodyGroup, new THREE.BoxGeometry(4.2 * s, 2.2 * s, 2.2 * s), mats.castlePlaster, 0, 5.5 * s, 7.9 * s);
-      addPart(castleBodyGroup, new THREE.BoxGeometry(4.8 * s, 0.7 * s, 2.8 * s), roofMat, 0, 6.95 * s, 7.9 * s);
-      // Dark recessed gateway portal & animated iron portcullis grille bars
-      addPart(castleBodyGroup, new THREE.BoxGeometry(2.8 * s, 3.1 * s, 1.4 * s), mats.darkCavern, 0, 2.75 * s, 7.6 * s);
+      // 3. Grand Twin-Tower South Gatehouse + Recessed Archway / Carved Doors + Iron Portcullis + Oak Drawbridge
+      if (isMine) {
+        // Square ashlar stone gate bastions flanking the gilded arched portal
+        for (const gx of [-2.65 * s, 2.65 * s]) {
+          addPart(keepArchGroup, new THREE.BoxGeometry(2.1 * s, 6.2 * s, 2.3 * s), mats.castleStone, gx, 3.6 * s, 8.0 * s);
+          addPart(keepArchGroup, new THREE.BoxGeometry(2.3 * s, 0.55 * s, 2.5 * s), mats.castleDarkStone, gx, 6.95 * s, 8.0 * s);
+          addWallCrestBanner(keepArchGroup, gx, 3.8 * s, 9.2 * s, 1.15 * s, 2.15 * s, 0);
+        }
+        // Gilded golden portal frame & carved dark-walnut double wooden doors
+        addPart(keepArchGroup, new THREE.BoxGeometry(2.9 * s, 3.2 * s, 0.25 * s), mats.newariGateDoor, 0, 2.8 * s, 8.42 * s);
+        addPart(keepArchGroup, new THREE.BoxGeometry(0.32 * s, 3.4 * s, 0.45 * s), mats.gildedGoldTrim, -1.55 * s, 2.85 * s, 8.5 * s);
+        addPart(keepArchGroup, new THREE.BoxGeometry(0.32 * s, 3.4 * s, 0.45 * s), mats.gildedGoldTrim, 1.55 * s, 2.85 * s, 8.5 * s);
+        addPart(keepArchGroup, new THREE.TorusGeometry(1.55 * s, 0.22 * s, 8, 18, Math.PI), mats.gildedGoldTrim, 0, 3.95 * s, 8.5 * s);
+        // Crimson temple drape valance + Newari white plaster upper gate gallery + 2-tier dark pagoda roof
+        addPart(keepArchGroup, new THREE.BoxGeometry(4.4 * s, 0.72 * s, 0.3 * s), mats.crimsonTempleDrape, 0, 5.15 * s, 8.95 * s);
+        addPart(keepArchGroup, new THREE.BoxGeometry(4.6 * s, 1.85 * s, 2.6 * s), mats.newariPlaster, 0, 5.75 * s, 7.9 * s);
+        addPagodaRoofTier(keepArchGroup, 4.1 * s, 1.35 * s, 7.25 * s, 0, 7.9 * s);
+        addPagodaRoofTier(keepArchGroup, 2.75 * s, 1.15 * s, 8.55 * s, 0, 7.9 * s);
+        addGoldenGajur(keepArchGroup, 0, 9.35 * s, 7.9 * s, 0.9);
+      } else {
+        addPart(keepArchGroup, new THREE.CylinderGeometry(1.45 * s, 1.65 * s, 6.8 * s, 8), mats.castleStone, -2.55 * s, 3.8 * s, 8.0 * s);
+        addPart(keepArchGroup, new THREE.CylinderGeometry(1.45 * s, 1.65 * s, 6.8 * s, 8), mats.castleStone, 2.55 * s, 3.8 * s, 8.0 * s);
+        addPart(keepArchGroup, new THREE.ConeGeometry(1.9 * s, 2.5 * s, 8), roofMat, -2.55 * s, 8.3 * s, 8.0 * s);
+        addPart(keepArchGroup, new THREE.ConeGeometry(1.9 * s, 2.5 * s, 8), roofMat, 2.55 * s, 8.3 * s, 8.0 * s);
+        addPart(keepArchGroup, new THREE.BoxGeometry(4.2 * s, 2.2 * s, 2.2 * s), mats.castlePlaster, 0, 5.5 * s, 7.9 * s);
+        addPart(keepArchGroup, new THREE.BoxGeometry(4.8 * s, 0.7 * s, 2.8 * s), roofMat, 0, 6.95 * s, 7.9 * s);
+        addPart(keepArchGroup, new THREE.BoxGeometry(2.8 * s, 3.1 * s, 1.4 * s), mats.darkCavern, 0, 2.75 * s, 7.6 * s);
+      }
+
       const portcullisParent = isMine ? new THREE.Group() : castleBodyGroup;
       if (isMine) {
         castleBodyGroup.add(portcullisParent);
         this.myCastlePortcullisGroup = portcullisParent;
       }
+      const gateZ = isMine ? 9.15 * s : 8.35 * s;
       for (let bar = -1.0; bar <= 1.0; bar += 0.5) {
-        addPart(portcullisParent, new THREE.CylinderGeometry(0.06 * s, 0.06 * s, 2.9 * s, 5), mats.wroughtIron, bar * s, 2.75 * s, 8.35 * s);
+        addPart(portcullisParent, new THREE.CylinderGeometry(0.06 * s, 0.06 * s, 2.6 * s, 5), mats.wroughtIron, bar * s, 2.4 * s, gateZ);
       }
-      addPart(portcullisParent, new THREE.BoxGeometry(2.6 * s, 0.1 * s, 0.1 * s), mats.wroughtIron, 0, 2.2 * s, 8.35 * s);
-      addPart(portcullisParent, new THREE.BoxGeometry(2.6 * s, 0.1 * s, 0.1 * s), mats.wroughtIron, 0, 3.2 * s, 8.35 * s);
+      addPart(portcullisParent, new THREE.BoxGeometry(2.6 * s, 0.1 * s, 0.1 * s), mats.wroughtIron, 0, 1.85 * s, gateZ);
+      addPart(portcullisParent, new THREE.BoxGeometry(2.6 * s, 0.1 * s, 0.1 * s), mats.wroughtIron, 0, 2.85 * s, gateZ);
       // Lowered oak drawbridge planks over front stone approach
-      addPart(castleBodyGroup, new THREE.BoxGeometry(3.2 * s, 0.24 * s, 3.6 * s), mats.castleTimber, 0, 1.05 * s, 9.8 * s);
+      addPart(castleBodyGroup, new THREE.BoxGeometry(3.2 * s, 0.24 * s, 3.6 * s), mats.castleTimber, 0, 1.05 * s, 10.1 * s);
+
+      // Twin stone guardian lions flanking the South entrance stairs on My Castle
+      if (isMine) {
+        addGuardianLion(castleBodyGroup, -2.95 * s, 9.85 * s, 1.0);
+        addGuardianLion(castleBodyGroup, 2.95 * s, 9.85 * s, 1.0);
+      }
+
       // Twin wrought-iron gatehouse fire braziers
-      for (const bx of [-3.9 * s, 3.9 * s]) {
-        addPart(castleBodyGroup, new THREE.CylinderGeometry(0.35 * s, 0.45 * s, 1.2 * s, 6), mats.castleDarkStone, bx, 1.4 * s, 9.6 * s);
-        addPart(castleBodyGroup, new THREE.CylinderGeometry(0.45 * s, 0.25 * s, 0.35 * s, 8), mats.wroughtIron, bx, 2.1 * s, 9.6 * s);
-        const flame = addPart(castleBodyGroup, new THREE.ConeGeometry(0.28 * s, 0.75 * s, 6), mats.flameEmber, bx, 2.55 * s, 9.6 * s);
+      for (const bx of [isMine ? -4.35 * s : -3.9 * s, isMine ? 4.35 * s : 3.9 * s]) {
+        addPart(castleBodyGroup, new THREE.CylinderGeometry(0.35 * s, 0.45 * s, 1.2 * s, 6), mats.castleDarkStone, bx, 1.4 * s, 10.1 * s);
+        addPart(castleBodyGroup, new THREE.CylinderGeometry(0.45 * s, 0.25 * s, 0.35 * s, 8), mats.wroughtIron, bx, 2.1 * s, 10.1 * s);
+        const flame = addPart(castleBodyGroup, new THREE.ConeGeometry(0.28 * s, 0.75 * s, 6), mats.flameEmber, bx, 2.55 * s, 10.1 * s);
         flame.castShadow = false;
         flame.userData = { isBrazierFlame: true, phase: bx };
       }
 
-      // 4. Four Corner Bastion Watchtowers with Corbelled Stone & Pitched Terracotta/Slate Roofs
-      for (const [tx, tz] of [
-        [-7.6 * s, -7.6 * s],
-        [7.6 * s, -7.6 * s],
-        [-7.6 * s, 7.6 * s],
-        [7.6 * s, 7.6 * s],
-      ]) {
-        addPart(castleBodyGroup, new THREE.CylinderGeometry(2.05 * s, 2.4 * s, 8.2 * s, 10), mats.castleStone, tx, 4.6 * s, tz);
-        addPart(castleBodyGroup, new THREE.CylinderGeometry(2.4 * s, 2.1 * s, 0.85 * s, 10), mats.castleDarkStone, tx, 8.9 * s, tz);
-        addPart(castleBodyGroup, new THREE.CylinderGeometry(2.25 * s, 2.25 * s, 0.45 * s, 10), mats.castleTimber, tx, 9.5 * s, tz);
-        addPart(castleBodyGroup, new THREE.ConeGeometry(2.7 * s, 3.3 * s, 10), roofMat, tx, 11.3 * s, tz);
-        addPart(castleBodyGroup, new THREE.CylinderGeometry(0.08 * s, 0.14 * s, 1.1 * s, 6), mats.agedBrass, tx, 13.2 * s, tz);
+      // 4. Four Corner Bastion Watchtowers (Nepalese Pagoda Towers for My Castle, Corbelled Towers for others)
+      const cornerCoords: Array<[number, number, number]> = [
+        [-7.6 * s, -7.6 * s, 0.4],
+        [7.6 * s, -7.6 * s, 1.7],
+        [-7.6 * s, 7.6 * s, 2.9],
+        [7.6 * s, 7.6 * s, 4.1],
+      ];
+      for (const [tx, tz, flagPhase] of cornerCoords) {
+        if (isMine) {
+          // Square tapered ashlar stone bastion base + cap cornice
+          const baseTower = addPart(
+            keepArchGroup,
+            new THREE.CylinderGeometry(2.3 * s, 2.65 * s, 6.2 * s, 4),
+            mats.castleStone,
+            tx,
+            4.0 * s,
+            tz
+          );
+          baseTower.rotation.y = Math.PI / 4;
+          addPart(keepArchGroup, new THREE.BoxGeometry(3.6 * s, 0.45 * s, 3.6 * s), mats.castleDarkStone, tx, 7.25 * s, tz);
+
+          // Hanging crimson Nepalese crest banners on outward faces
+          const signX = tx < 0 ? -1 : 1;
+          const signZ = tz < 0 ? -1 : 1;
+          addWallCrestBanner(keepArchGroup, tx + signX * 1.82 * s, 4.35 * s, tz, 1.25 * s, 2.35 * s, (signX * Math.PI) / 2);
+          addWallCrestBanner(keepArchGroup, tx, 4.35 * s, tz + signZ * 1.82 * s, 1.25 * s, 2.35 * s, signZ < 0 ? Math.PI : 0);
+
+          // Upper Newari white-plaster chamber + dark timber trim + crimson cloth valance
+          addPart(keepArchGroup, new THREE.BoxGeometry(2.9 * s, 1.9 * s, 2.9 * s), mats.newariPlaster, tx, 8.4 * s, tz);
+          addPart(keepArchGroup, new THREE.BoxGeometry(3.15 * s, 0.35 * s, 3.15 * s), mats.newariDarkTimber, tx, 9.35 * s, tz);
+          addPart(keepArchGroup, new THREE.BoxGeometry(3.05 * s, 0.42 * s, 3.05 * s), mats.crimsonTempleDrape, tx, 7.65 * s, tz);
+
+          // Two-tier flared dark-shingle pagoda roof + golden gajur spire + fluttering Nepalese double-pennant flag
+          addPagodaRoofTier(keepArchGroup, 2.8 * s, 1.3 * s, 10.0 * s, tx, tz);
+          addPart(keepArchGroup, new THREE.BoxGeometry(2.0 * s, 1.15 * s, 2.0 * s), mats.newariPlaster, tx, 11.15 * s, tz);
+          addPagodaRoofTier(keepArchGroup, 2.15 * s, 1.2 * s, 12.15 * s, tx, tz);
+          addGoldenGajur(keepArchGroup, tx, 12.9 * s, tz, 0.92);
+          addPennantFlag(keepArchGroup, tx + 0.35 * s, 13.0 * s, tz, 1.95 * s, 1.25 * s, 1.55 * s, flagPhase);
+        } else {
+          addPart(keepArchGroup, new THREE.CylinderGeometry(2.05 * s, 2.4 * s, 8.2 * s, 10), mats.castleStone, tx, 4.6 * s, tz);
+          addPart(keepArchGroup, new THREE.CylinderGeometry(2.4 * s, 2.1 * s, 0.85 * s, 10), mats.castleDarkStone, tx, 8.9 * s, tz);
+          addPart(keepArchGroup, new THREE.CylinderGeometry(2.25 * s, 2.25 * s, 0.45 * s, 10), mats.castleTimber, tx, 9.5 * s, tz);
+          addPart(keepArchGroup, new THREE.ConeGeometry(2.7 * s, 3.3 * s, 10), roofMat, tx, 11.3 * s, tz);
+          addPart(keepArchGroup, new THREE.CylinderGeometry(0.08 * s, 0.14 * s, 1.1 * s, 6), mats.agedBrass, tx, 13.2 * s, tz);
+        }
       }
 
-      // 5. Courtyard Support Buildings (Forge/Smithy Chimney + Timber Supply Stables + Stone Well)
+      // 5. Courtyard Support Buildings, Stupas, Side Pavilions & Himalayan Greenery
       if (isMine) {
-        // Courtyard Smithy Forge with glowing furnace & stone chimney
-        addPart(castleBodyGroup, new THREE.BoxGeometry(3.2 * s, 2.4 * s, 2.6 * s), mats.castleDarkStone, -4.4 * s, 2.5 * s, 2.8 * s);
-        const smithyRoof = addPart(castleBodyGroup, new THREE.ConeGeometry(2.5 * s, 1.5 * s, 4), roofMat, -4.4 * s, 4.4 * s, 2.8 * s);
-        smithyRoof.rotation.y = Math.PI / 4;
-        addPart(castleBodyGroup, new THREE.BoxGeometry(0.75 * s, 3.8 * s, 0.75 * s), mats.castleDarkStone, -5.4 * s, 3.6 * s, 2.4 * s);
+        // Raised inner stone terrace & grand central stepped stone staircase
+        addPart(keepArchGroup, new THREE.BoxGeometry(10.6 * s, 1.65 * s, 8.8 * s), mats.castleStone, 0, 2.25 * s, -1.3 * s);
+        addPart(keepArchGroup, new THREE.BoxGeometry(11.0 * s, 0.32 * s, 9.2 * s), mats.castleDarkStone, 0, 3.1 * s, -1.3 * s);
+        addPart(keepArchGroup, new THREE.BoxGeometry(3.4 * s, 0.55 * s, 1.2 * s), mats.castleStone, 0, 1.72 * s, 4.6 * s);
+        addPart(keepArchGroup, new THREE.BoxGeometry(3.2 * s, 1.05 * s, 1.2 * s), mats.castleStone, 0, 2.15 * s, 3.8 * s);
+        addPart(keepArchGroup, new THREE.BoxGeometry(3.0 * s, 1.55 * s, 1.1 * s), mats.castleStone, 0, 2.45 * s, 3.05 * s);
 
-        // Courtyard Granary & Timber Stables
-        addPart(castleBodyGroup, new THREE.BoxGeometry(3.4 * s, 2.2 * s, 2.8 * s), mats.castleTimber, 4.5 * s, 2.4 * s, 2.6 * s);
-        const stableRoof = addPart(castleBodyGroup, new THREE.ConeGeometry(2.6 * s, 1.6 * s, 4), roofMat, 4.5 * s, 4.2 * s, 2.6 * s);
-        stableRoof.rotation.y = Math.PI / 4;
+        // Two Whitewashed Courtyard Stupas / Chortens flanking the grand stairs
+        addCourtyardStupa(keepArchGroup, -4.45 * s, 1.45 * s, 3.1 * s, 1.0);
+        addCourtyardStupa(keepArchGroup, 4.45 * s, 1.45 * s, 3.1 * s, 1.0);
 
-        // Courtyard Water Well
-        addPart(castleBodyGroup, new THREE.CylinderGeometry(0.85 * s, 0.95 * s, 0.75 * s, 10), mats.castleDarkStone, 4.0 * s, 1.75 * s, -3.5 * s);
-        addPart(castleBodyGroup, new THREE.CylinderGeometry(0.08 * s, 0.08 * s, 1.6 * s, 6), mats.castleTimber, 3.3 * s, 2.4 * s, -3.5 * s);
-        addPart(castleBodyGroup, new THREE.CylinderGeometry(0.08 * s, 0.08 * s, 1.6 * s, 6), mats.castleTimber, 4.7 * s, 2.4 * s, -3.5 * s);
-        addPart(castleBodyGroup, new THREE.BoxGeometry(1.8 * s, 0.35 * s, 1.2 * s), roofMat, 4.0 * s, 3.3 * s, -3.5 * s);
+        // Side Courtyard Pagoda Shrines (left & right wings)
+        for (const sx of [-5.2 * s, 5.2 * s]) {
+          addPart(keepArchGroup, new THREE.BoxGeometry(2.7 * s, 1.75 * s, 2.7 * s), mats.newariPlaster, sx, 2.35 * s, -1.6 * s);
+          addPagodaRoofTier(keepArchGroup, 2.35 * s, 1.15 * s, 3.7 * s, sx, -1.6 * s);
+          addGoldenGajur(keepArchGroup, sx, 4.42 * s, -1.6 * s, 0.65);
+        }
+
+        // Lush Courtyard Cedar & Pink Himalayan Blossom Trees (matching right-side blossom tree in reference)
+        for (const [cx, cz, isBlossom] of [
+          [-5.4, -4.6, false],
+          [5.4, -4.4, true],
+          [5.1, 0.8, false],
+        ] as Array<[number, number, boolean]>) {
+          addPart(keepArchGroup, new THREE.CylinderGeometry(0.15 * s, 0.22 * s, 1.25 * s, 6), mats.timberBark, cx * s, 2.05 * s, cz * s);
+          if (isBlossom) {
+            addPart(keepArchGroup, new THREE.DodecahedronGeometry(1.05 * s, 1), mats.courtyardBlossom, cx * s, 3.15 * s, cz * s);
+            addPart(keepArchGroup, new THREE.DodecahedronGeometry(0.75 * s, 1), mats.courtyardBlossom, (cx - 0.5) * s, 2.85 * s, (cz + 0.4) * s);
+          } else {
+            addPart(keepArchGroup, new THREE.ConeGeometry(0.9 * s, 1.65 * s, 7), mats.pineFoliageDark, cx * s, 3.0 * s, cz * s);
+            addPart(keepArchGroup, new THREE.ConeGeometry(0.65 * s, 1.25 * s, 7), mats.pineFoliageMid, cx * s, 3.85 * s, cz * s);
+          }
+        }
+
+        // 5-Color Himalayan Prayer Flag Garlands linking corner towers to the central pagoda keep
+        for (const [fx, fz] of [
+          [-7.6 * s, -7.6 * s],
+          [7.6 * s, -7.6 * s],
+          [-7.6 * s, 7.6 * s],
+          [7.6 * s, 7.6 * s],
+        ]) {
+          const dx = 0 - fx;
+          const dz = -1.3 * s - fz;
+          const len = Math.hypot(dx, dz) * 0.72;
+          const ang = Math.atan2(dx, dz);
+          const garland = addPart(
+            keepArchGroup,
+            new THREE.PlaneGeometry(len, 0.42 * s),
+            mats.prayerFlagStrip,
+            fx * 0.54,
+            10.7 * s,
+            (fz - 1.3 * s) * 0.5
+          );
+          garland.rotation.y = ang + Math.PI / 2;
+          garland.rotation.x = 0.08;
+          garland.castShadow = false;
+        }
       }
 
-      // 6. Grand Multi-Story Central Royal Citadel Keep (Stone Lower Keep + Half-Timbered Upper Keep + Tiered Roofs)
-      addPart(castleBodyGroup, new THREE.BoxGeometry(8.2 * s, 6.2 * s, 7.6 * s), mats.castleStone, 0, 4.5 * s, -1.0 * s);
-      // Four stone corner buttress pilasters on the Keep
-      for (const [px, pz] of [
-        [-4.1 * s, -4.8 * s],
-        [4.1 * s, -4.8 * s],
-        [-4.1 * s, 2.8 * s],
-        [4.1 * s, 2.8 * s],
-      ]) {
-        addPart(castleBodyGroup, new THREE.BoxGeometry(1.1 * s, 6.6 * s, 1.1 * s), mats.castleDarkStone, px, 4.7 * s, pz);
-      }
-      // Mid-tier timber & plaster overhang gallery
-      addPart(castleBodyGroup, new THREE.BoxGeometry(8.8 * s, 0.65 * s, 8.2 * s), mats.castleTimber, 0, 7.8 * s, -1.0 * s);
-      addPart(castleBodyGroup, new THREE.BoxGeometry(7.2 * s, 3.6 * s, 6.6 * s), mats.castlePlaster, 0, 9.8 * s, -1.0 * s);
+      // 6. Grand Multi-Story Central Royal Citadel Keep (3-Tier Himalayan Pagoda for My Castle, Medieval Keep for others)
+      if (isMine) {
+        // Lower Sanctuary Hall atop raised ashlar terrace + Ornate Golden Portico
+        addPart(keepArchGroup, new THREE.BoxGeometry(7.8 * s, 3.15 * s, 7.0 * s), mats.newariPlaster, 0, 4.8 * s, -1.3 * s);
+        for (const [px, pz] of [
+          [-3.85 * s, -4.75 * s],
+          [3.85 * s, -4.75 * s],
+          [-3.85 * s, 2.15 * s],
+          [3.85 * s, 2.15 * s],
+        ]) {
+          addPart(keepArchGroup, new THREE.BoxGeometry(0.55 * s, 3.25 * s, 0.55 * s), mats.newariDarkTimber, px, 4.85 * s, pz);
+        }
+        // Ornate Golden Portico Entrance facing the grand courtyard stairs
+        addPart(keepArchGroup, new THREE.BoxGeometry(2.1 * s, 2.45 * s, 0.3 * s), mats.newariGateDoor, 0, 4.45 * s, 2.28 * s);
+        addPart(keepArchGroup, new THREE.BoxGeometry(2.65 * s, 0.42 * s, 0.65 * s), mats.gildedGoldTrim, 0, 5.75 * s, 2.38 * s);
+        addPart(keepArchGroup, new THREE.BoxGeometry(0.28 * s, 2.6 * s, 0.45 * s), mats.gildedGoldTrim, -1.18 * s, 4.45 * s, 2.38 * s);
+        addPart(keepArchGroup, new THREE.BoxGeometry(0.28 * s, 2.6 * s, 0.45 * s), mats.gildedGoldTrim, 1.18 * s, 4.45 * s, 2.38 * s);
+        addPart(keepArchGroup, new THREE.BoxGeometry(8.1 * s, 0.48 * s, 7.3 * s), mats.crimsonTempleDrape, 0, 6.22 * s, -1.3 * s);
 
-      // Warm lit mullioned windows on the upper Royal Keep
-      for (const wx of [-1.8 * s, 0, 1.8 * s]) {
-        addPart(castleBodyGroup, new THREE.BoxGeometry(0.65 * s, 1.15 * s, 0.25 * s), mats.warmWindow, wx, 9.9 * s, 2.32 * s);
-        addPart(castleBodyGroup, new THREE.BoxGeometry(0.65 * s, 1.15 * s, 0.25 * s), mats.warmWindow, wx, 9.9 * s, -4.32 * s);
-      }
-      for (const wz of [-2.4 * s, 0.4 * s]) {
-        addPart(castleBodyGroup, new THREE.BoxGeometry(0.25 * s, 1.15 * s, 0.65 * s), mats.warmWindow, -3.62 * s, 9.9 * s, wz);
-        addPart(castleBodyGroup, new THREE.BoxGeometry(0.25 * s, 1.15 * s, 0.65 * s), mats.warmWindow, 3.62 * s, 9.9 * s, wz);
+        // Tier 1 Wide Flared Pagoda Roof
+        addPagodaRoofTier(keepArchGroup, 7.1 * s, 2.3 * s, 7.3 * s, 0, -1.3 * s);
+
+        // Tier 2 Clerestory & Medium Pagoda Roof
+        addPart(keepArchGroup, new THREE.BoxGeometry(5.3 * s, 2.35 * s, 4.9 * s), mats.newariPlaster, 0, 9.45 * s, -1.3 * s);
+        addPart(keepArchGroup, new THREE.BoxGeometry(5.55 * s, 0.35 * s, 5.15 * s), mats.newariDarkTimber, 0, 10.65 * s, -1.3 * s);
+        addPagodaRoofTier(keepArchGroup, 5.2 * s, 2.0 * s, 11.45 * s, 0, -1.3 * s);
+
+        // Tier 3 Upper Shrine Clerestory & Top Pagoda Roof
+        addPart(keepArchGroup, new THREE.BoxGeometry(3.3 * s, 1.95 * s, 3.3 * s), mats.newariPlaster, 0, 13.3 * s, -1.3 * s);
+        addPart(keepArchGroup, new THREE.BoxGeometry(3.55 * s, 0.3 * s, 3.55 * s), mats.crimsonTempleDrape, 0, 14.22 * s, -1.3 * s);
+        addPagodaRoofTier(keepArchGroup, 3.5 * s, 1.85 * s, 15.15 * s, 0, -1.3 * s);
+
+        // Grand Golden Royal Gajur Spire + Large Fluttering Nepalese Double-Pennant Flag
+        addGoldenGajur(keepArchGroup, 0, 16.25 * s, -1.3 * s, 1.75);
+        addPennantFlag(keepArchGroup, 0.6 * s, 16.5 * s, -1.3 * s, 2.9 * s, 1.85 * s, 2.3 * s, 0.8);
+      } else {
+        addPart(keepArchGroup, new THREE.BoxGeometry(8.2 * s, 6.2 * s, 7.6 * s), mats.castleStone, 0, 4.5 * s, -1.0 * s);
+        for (const [px, pz] of [
+          [-4.1 * s, -4.8 * s],
+          [4.1 * s, -4.8 * s],
+          [-4.1 * s, 2.8 * s],
+          [4.1 * s, 2.8 * s],
+        ]) {
+          addPart(keepArchGroup, new THREE.BoxGeometry(1.1 * s, 6.6 * s, 1.1 * s), mats.castleDarkStone, px, 4.7 * s, pz);
+        }
+        addPart(keepArchGroup, new THREE.BoxGeometry(8.8 * s, 0.65 * s, 8.2 * s), mats.castleTimber, 0, 7.8 * s, -1.0 * s);
+        addPart(keepArchGroup, new THREE.BoxGeometry(7.2 * s, 3.6 * s, 6.6 * s), mats.castlePlaster, 0, 9.8 * s, -1.0 * s);
+
+        for (const wx of [-1.8 * s, 0, 1.8 * s]) {
+          addPart(keepArchGroup, new THREE.BoxGeometry(0.65 * s, 1.15 * s, 0.25 * s), mats.warmWindow, wx, 9.9 * s, 2.32 * s);
+          addPart(keepArchGroup, new THREE.BoxGeometry(0.65 * s, 1.15 * s, 0.25 * s), mats.warmWindow, wx, 9.9 * s, -4.32 * s);
+        }
+        for (const wz of [-2.4 * s, 0.4 * s]) {
+          addPart(keepArchGroup, new THREE.BoxGeometry(0.25 * s, 1.15 * s, 0.65 * s), mats.warmWindow, -3.62 * s, 9.9 * s, wz);
+          addPart(keepArchGroup, new THREE.BoxGeometry(0.25 * s, 1.15 * s, 0.65 * s), mats.warmWindow, 3.62 * s, 9.9 * s, wz);
+        }
+
+        const keepEaveRoof = addPart(keepArchGroup, new THREE.ConeGeometry(7.3 * s, 2.6 * s, 4), roofMat, 0, 12.6 * s, -1.0 * s);
+        keepEaveRoof.rotation.y = Math.PI / 4;
+        addPart(keepArchGroup, new THREE.BoxGeometry(3.8 * s, 2.4 * s, 3.8 * s), mats.castlePlaster, 0, 14.1 * s, -1.0 * s);
+        const upperPeakRoof = addPart(keepArchGroup, new THREE.ConeGeometry(3.5 * s, 3.2 * s, 4), roofMat, 0, 16.7 * s, -1.0 * s);
+        upperPeakRoof.rotation.y = Math.PI / 4;
+        addPart(keepArchGroup, new THREE.CylinderGeometry(0.1 * s, 0.22 * s, 2.0 * s, 8), mats.agedBrass, 0, 18.8 * s, -1.0 * s);
+        addPart(keepArchGroup, new THREE.OctahedronGeometry(0.45 * s, 0), mats.agedBrass, 0, 19.9 * s, -1.0 * s);
       }
 
-      // Lower Keep roof eaves skirt + Main Pitched Citadel Keep Roof + Royal Turret Spire
-      const keepEaveRoof = addPart(castleBodyGroup, new THREE.ConeGeometry(7.3 * s, 2.6 * s, 4), roofMat, 0, 12.6 * s, -1.0 * s);
-      keepEaveRoof.rotation.y = Math.PI / 4;
-      addPart(castleBodyGroup, new THREE.BoxGeometry(3.8 * s, 2.4 * s, 3.8 * s), mats.castlePlaster, 0, 14.1 * s, -1.0 * s);
-      const upperPeakRoof = addPart(castleBodyGroup, new THREE.ConeGeometry(3.5 * s, 3.2 * s, 4), roofMat, 0, 16.7 * s, -1.0 * s);
-      upperPeakRoof.rotation.y = Math.PI / 4;
-      // Gilded Bronze Royal Spire Finial
-      addPart(castleBodyGroup, new THREE.CylinderGeometry(0.1 * s, 0.22 * s, 2.0 * s, 8), mats.agedBrass, 0, 18.8 * s, -1.0 * s);
-      addPart(castleBodyGroup, new THREE.OctahedronGeometry(0.45 * s, 0), mats.agedBrass, 0, 19.9 * s, -1.0 * s);
-
-      // 7. Fluttering Imperial Dragon Banners (My Castle) or Alliance Standards
+      // 7. Fluttering Entrance Standards (Nepalese Double-Pennant for My Castle, Faction Standards for others)
+      const bannerPoleY = isMine ? 4.4 * s : 3.2 * s;
+      const bannerFlagY = isMine ? 5.2 * s : 4.2 * s;
+      const bannerZ = isMine ? 9.4 * s : 10.9 * s;
+      const bannerPoleZ = isMine ? 8.7 * s : 10.2 * s;
       for (const [bx, ph] of [
-        [-3.4 * s, 0],
-        [3.4 * s, 1.8],
+        [isMine ? -5.1 * s : -4.7 * s, 0],
+        [isMine ? 5.1 * s : 4.7 * s, 1.8],
       ]) {
-        addPart(castleBodyGroup, new THREE.CylinderGeometry(0.06 * s, 0.07 * s, 4.4 * s, 6), mats.agedBrass, bx, 10.6 * s, 6.9 * s);
-        const flagMesh = new THREE.Mesh(new THREE.PlaneGeometry(1.25 * s, 2.3 * s), bannerMat);
-        flagMesh.position.set(bx, 11.4 * s, 7.6 * s);
-        flagMesh.castShadow = true;
-        flagMesh.userData = { isDragonBanner: true, phase: ph };
-        castleBodyGroup.add(flagMesh);
+        if (isMine) {
+          addPennantFlag(castleBodyGroup, bx, 1.5 * s, bannerPoleZ, 5.4 * s, 1.45 * s, 1.8 * s, ph);
+        } else {
+          addPart(castleBodyGroup, new THREE.CylinderGeometry(0.06 * s, 0.08 * s, 4.4 * s, 6), mats.agedBrass, bx, bannerPoleY, bannerPoleZ);
+          const flagMesh = new THREE.Mesh(new THREE.PlaneGeometry(1.25 * s, 2.3 * s), bannerMat);
+          flagMesh.position.set(bx, bannerFlagY, bannerZ);
+          flagMesh.castShadow = true;
+          flagMesh.userData = { isDragonBanner: true, phase: ph };
+          castleBodyGroup.add(flagMesh);
+        }
       }
 
       // Ground Aura Ring (Emerald for My Castle, Crimson for Enemy Citadel, Royal Blue for Alliance Castle)
@@ -3398,6 +4368,7 @@ export class WorldMap {
       );
       badge.position.set(0, 22.8 * s, 0);
       cGroup.add(badge);
+      this.entityTagSprites.set(castle.id, badge);
       this.castleBadgeRefs.set(castle.id, {
         castle,
         group: cGroup,
@@ -3505,7 +4476,12 @@ export class WorldMap {
     if (myCastle) {
       this.spawnStarterResourcesAroundMyCastle(myCastle);
     }
+    // 4. Station 2 Mounted 3D Cavalry Gate Guards + Infantry/Archer Garrison at ALL Castles
+    this.rebuildAllCastleGarrisons();
+    this.syncSelectedTagVisibility();
     this.rebuildCastleAnimCache();
+    void this.reloadMyCastleGlbModel();
+    void this.reloadCavalryGlbModel();
 
     this.onCastlesUpdated?.(this.castlesList);
 
@@ -3515,6 +4491,761 @@ export class WorldMap {
     }
 
     return this.castlesList;
+  }
+
+  private getGltfLoader(): GLTFLoader {
+    if (!this.gltfLoader) {
+      this.gltfLoader = new GLTFLoader();
+      this.dracoLoader = new DRACOLoader();
+      this.dracoLoader.setDecoderPath('/draco/gltf/');
+      this.gltfLoader.setDRACOLoader(this.dracoLoader);
+      this.gltfLoader.setMeshoptDecoder(MeshoptDecoder);
+    }
+    return this.gltfLoader;
+  }
+
+  private disposeCustomCastleGlbGroup() {
+    const groupsToDispose: THREE.Group[] = [];
+    if (this.myCastleCustomGlbGroup) {
+      groupsToDispose.push(this.myCastleCustomGlbGroup);
+    }
+    for (let i = 0; i < this.castleArchSlots.length; i++) {
+      const slot = this.castleArchSlots[i];
+      if (slot.customGlbGroup && !groupsToDispose.includes(slot.customGlbGroup)) {
+        groupsToDispose.push(slot.customGlbGroup);
+      }
+      slot.customGlbGroup = null;
+    }
+    this.myCastleCustomGlbGroup = null;
+    if (groupsToDispose.length === 0) return;
+
+    const disposedGeos = new Set<THREE.BufferGeometry>();
+    const disposedMats = new Set<THREE.Material>();
+    const disposedTexs = new Set<THREE.Texture>();
+
+    for (let gIdx = 0; gIdx < groupsToDispose.length; gIdx++) {
+      const grp = groupsToDispose[gIdx];
+      if (grp.parent) {
+        grp.parent.remove(grp);
+      }
+      grp.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (mesh.geometry && !disposedGeos.has(mesh.geometry)) {
+          disposedGeos.add(mesh.geometry);
+          mesh.geometry.dispose();
+        }
+        if (mesh.material) {
+          const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+          for (let i = 0; i < mats.length; i++) {
+            const mat = mats[i];
+            if (disposedMats.has(mat)) continue;
+            disposedMats.add(mat);
+            const rec = mat as unknown as Record<string, unknown>;
+            for (const key of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap', 'alphaMap', 'aoMap', 'bumpMap']) {
+              const val = rec[key];
+              if (val && typeof val === 'object' && 'isTexture' in val) {
+                const tex = val as THREE.Texture;
+                if (!disposedTexs.has(tex)) {
+                  disposedTexs.add(tex);
+                  tex.dispose();
+                }
+              }
+            }
+            mat.dispose();
+          }
+        }
+      });
+    }
+  }
+
+  private applyParsedMyCastleGlb(modelRoot: THREE.Object3D, source: 'custom' | 'local', fileName?: string) {
+    if (this.castleArchSlots.length === 0 || this.isDisposed) return;
+
+    // Ensure world matrices & bounds are accurate before fitting
+    modelRoot.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(modelRoot);
+    if (box.isEmpty()) {
+      throw new Error('The loaded GLB contains no visible 3D mesh geometry.');
+    }
+
+    this.disposeCustomCastleGlbGroup();
+
+    const size = new THREE.Vector3();
+    const center = new THREE.Vector3();
+    box.getSize(size);
+    box.getCenter(center);
+
+    // Normalize modelRoot to canonical s = 1 footprint so every castle slot shares geometry & textures via clone(true)
+    const horizSpan = Math.max(size.x, size.z, 0.001);
+    const targetSpan = 22.0;
+    const xzScale = targetSpan / horizSpan;
+    const heightRatio = size.y / horizSpan;
+    const yBoost = heightRatio > 0 && heightRatio < 0.62 ? Math.min(1.42, 0.62 / heightRatio) : 1.0;
+    let yScale = xzScale * yBoost;
+    if (size.y * yScale > 22.5) {
+      yScale = 22.5 / Math.max(size.y, 0.001);
+    }
+
+    modelRoot.scale.set(
+      modelRoot.scale.x * xzScale,
+      modelRoot.scale.y * yScale,
+      modelRoot.scale.z * xzScale
+    );
+    modelRoot.updateMatrixWorld(true);
+    const scaledBox = new THREE.Box3().setFromObject(modelRoot);
+    const scaledCenter = new THREE.Vector3();
+    scaledBox.getCenter(scaledCenter);
+
+    // Center X/Z over the octagonal foundation right behind the South Gate portcullis & drawbridge (scaled by slot.scale)
+    modelRoot.position.x -= scaledCenter.x;
+    modelRoot.position.z -= scaledCenter.z + 0.35;
+    modelRoot.position.y += 1.12 - scaledBox.min.y;
+
+    const maxAniso = this.renderer?.capabilities?.getMaxAnisotropy?.() || 1;
+    modelRoot.traverse((child) => {
+      const mesh = child as THREE.Mesh;
+      if (mesh.isMesh && mesh.geometry) {
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+
+        if (!mesh.geometry.attributes.normal) {
+          mesh.geometry.computeVertexNormals();
+        }
+        mesh.geometry.computeBoundingBox();
+        mesh.geometry.computeBoundingSphere();
+
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        const nextMats: THREE.Material[] = [];
+        let replacedFallback = false;
+
+        for (let i = 0; i < mats.length; i++) {
+          const m = mats[i] as THREE.MeshStandardMaterial | undefined;
+          const isUntexturedFallback =
+            !m ||
+            (!m.map &&
+              !m.vertexColors &&
+              !mesh.geometry.attributes.color &&
+              m.metalness >= 0.95 &&
+              m.roughness >= 0.95 &&
+              m.color?.getHex?.() === 0xffffff);
+
+          if (isUntexturedFallback) {
+            // Paint crisp architectural Himalayan stone/roof vertex colors on raw untextured PLY/trimesh GLBs
+            const posAttr = mesh.geometry.attributes.position;
+            const normAttr = mesh.geometry.attributes.normal;
+            const gBox = mesh.geometry.boundingBox;
+            if (posAttr && gBox && !mesh.geometry.attributes.color) {
+              const minY = gBox.min.y;
+              const spanY = Math.max(0.001, gBox.max.y - minY);
+              const colors = new Float32Array(posAttr.count * 3);
+              for (let v = 0; v < posAttr.count; v++) {
+                const py = posAttr.getY(v);
+                const ny = THREE.MathUtils.clamp((py - minY) / spanY, 0, 1);
+                const upNorm = normAttr ? Math.abs(normAttr.getY(v)) : 0.3;
+                let r = 0.82;
+                let g = 0.77;
+                let b = 0.68;
+
+                if (ny < 0.16) {
+                  // Weathered granite plinth & bedrock skirt
+                  r = 0.42 + ny * 0.6;
+                  g = 0.45 + ny * 0.55;
+                  b = 0.49 + ny * 0.5;
+                } else if (ny > 0.86) {
+                  // Gilded royal spire crown
+                  r = 0.88;
+                  g = 0.71;
+                  b = 0.32;
+                } else if (upNorm > 0.52 && ny > 0.28) {
+                  // Terracotta / crimson palace roofs & battlements
+                  r = 0.72;
+                  g = 0.28;
+                  b = 0.22;
+                } else {
+                  // Sculpted Himalayan limestone walls & towers with subtle vertical warmth
+                  const shade = 0.76 + ny * 0.14;
+                  r = shade * 1.03;
+                  g = shade * 0.97;
+                  b = shade * 0.87;
+                }
+
+                colors[v * 3] = r;
+                colors[v * 3 + 1] = g;
+                colors[v * 3 + 2] = b;
+              }
+              mesh.geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+            }
+            const stoneMat = new THREE.MeshStandardMaterial({
+              vertexColors: Boolean(mesh.geometry.attributes.color),
+              color: mesh.geometry.attributes.color ? 0xffffff : 0xd6cbb8,
+              roughness: 0.72,
+              metalness: 0.14,
+              envMapIntensity: 0.72,
+            });
+            if (m) m.dispose();
+            nextMats.push(stoneMat);
+            replacedFallback = true;
+          } else {
+            if ('envMapIntensity' in m) {
+              m.envMapIntensity = 0.72;
+            }
+            if (m.map) {
+              m.map.colorSpace = THREE.SRGBColorSpace;
+              m.map.anisotropy = maxAniso;
+            }
+            if (m.emissiveMap) {
+              m.emissiveMap.colorSpace = THREE.SRGBColorSpace;
+            }
+            m.needsUpdate = true;
+            nextMats.push(m);
+          }
+        }
+        if (replacedFallback) {
+          mesh.material = Array.isArray(mesh.material) ? nextMats : nextMats[0];
+        }
+      }
+    });
+
+    // Instantiate the same uploaded 3D castle design across ALL castles (My Castle, Alliance Friends & Enemies)
+    for (let i = 0; i < this.castleArchSlots.length; i++) {
+      const slot = this.castleArchSlots[i];
+      const wrapper = new THREE.Group();
+      wrapper.name = `CastleRodinGlbRoot_${slot.castleId}`;
+      wrapper.scale.setScalar(slot.scale);
+
+      const instanceRoot = i === 0 ? modelRoot : modelRoot.clone(true);
+      wrapper.add(instanceRoot);
+      slot.archParent.add(wrapper);
+      slot.customGlbGroup = wrapper;
+      slot.proceduralKeepGroup.visible = false;
+
+      if (slot.faction === 'my') {
+        this.myCastleCustomGlbGroup = wrapper;
+      }
+    }
+
+    this.myCastleModelStatus = { source, fileName };
+    this.forceShadowUpdate = true;
+    if (this.renderer && this.renderer.shadowMap.enabled) {
+      this.renderer.shadowMap.needsUpdate = true;
+    }
+  }
+
+  public getMyCastleModelStatus(): { source: 'custom' | 'local' | 'procedural'; fileName?: string } {
+    return { ...this.myCastleModelStatus };
+  }
+
+  public async reloadMyCastleGlbModel(): Promise<{ source: 'custom' | 'local' | 'procedural'; fileName?: string }> {
+    const token = ++this.myCastleLoadToken;
+    const loader = this.getGltfLoader();
+
+    // 1. Check user-uploaded IndexedDB GLB first
+    try {
+      const customRec = await loadCustomCastleGlb();
+      if (token !== this.myCastleLoadToken || this.isDisposed) {
+        return this.getMyCastleModelStatus();
+      }
+      if (customRec?.buffer) {
+        const gltf = await loader.parseAsync(customRec.buffer.slice(0), '');
+        if (token !== this.myCastleLoadToken || this.isDisposed) {
+          return this.getMyCastleModelStatus();
+        }
+        this.applyParsedMyCastleGlb(gltf.scene, 'custom', customRec.fileName);
+        const st = this.getMyCastleModelStatus();
+        this.onCastleModelStatusChange?.(st);
+        return st;
+      }
+    } catch (err) {
+      console.warn('Failed to parse custom uploaded castle GLB, checking local model slot:', err);
+    }
+
+    // 2. Check optional drop-in /assets/models/my_castle_rodin.glb (ignoring SPA HTML fallback)
+    try {
+      const resp = await fetch(LOCAL_RODIN_CASTLE_GLB_URL, { cache: 'no-store' });
+      if (token !== this.myCastleLoadToken || this.isDisposed) {
+        return this.getMyCastleModelStatus();
+      }
+      if (resp.ok) {
+        const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+        if (!contentType.includes('text/html')) {
+          const buf = await resp.arrayBuffer();
+          const view = new DataView(buf);
+          const isGlbMagic = buf.byteLength >= 4 && view.getUint32(0, true) === 0x46546c67;
+          const isGltfJson = buf.byteLength >= 2 && new Uint8Array(buf)[0] === 0x7b;
+          if (isGlbMagic || isGltfJson) {
+            const gltf = await loader.parseAsync(buf, '/assets/models/');
+            if (token !== this.myCastleLoadToken || this.isDisposed) {
+              return this.getMyCastleModelStatus();
+            }
+            this.applyParsedMyCastleGlb(gltf.scene, 'local', 'my_castle_rodin.glb');
+            const st = this.getMyCastleModelStatus();
+            this.onCastleModelStatusChange?.(st);
+            return st;
+          }
+        }
+      }
+    } catch {
+      // Optional local Rodin GLB not present; keep procedural citadel cleanly
+    }
+
+    // 3. Fallback to sculpted procedural castles across all slots
+    if (token === this.myCastleLoadToken && !this.isDisposed) {
+      this.disposeCustomCastleGlbGroup();
+      for (let i = 0; i < this.castleArchSlots.length; i++) {
+        const slot = this.castleArchSlots[i];
+        slot.proceduralKeepGroup.visible = true;
+        slot.proceduralKeepGroup.updateMatrixWorld(true);
+        slot.archParent.visible = true;
+        slot.archParent.updateMatrixWorld(true);
+      }
+      if (this.myCastleProceduralKeepGroup) {
+        this.myCastleProceduralKeepGroup.visible = true;
+        this.myCastleProceduralKeepGroup.updateMatrixWorld(true);
+      }
+      if (this.myCastleArchParent) {
+        this.myCastleArchParent.visible = true;
+        this.myCastleArchParent.updateMatrixWorld(true);
+      }
+      this.myCastleModelStatus = { source: 'procedural' };
+      this.forceShadowUpdate = true;
+      if (this.renderer && this.renderer.shadowMap.enabled) {
+        this.renderer.shadowMap.needsUpdate = true;
+      }
+      this.onCastleModelStatusChange?.(this.getMyCastleModelStatus());
+    }
+    return this.getMyCastleModelStatus();
+  }
+
+  public getCavalryModelStatus(): { source: 'custom' | 'local' | 'procedural'; fileName?: string } {
+    return { ...this.cavalryModelStatus };
+  }
+
+  public getAsset3DStatusMap(): Asset3DStatusMap {
+    const out: Asset3DStatusMap = {};
+    for (let i = 0; i < ASSET_3D_SLOT_CATALOG.length; i++) {
+      const id = ASSET_3D_SLOT_CATALOG[i].slotId;
+      out[id] = this.asset3DStatusMap[id] ?? { source: 'procedural' };
+    }
+    return out;
+  }
+
+  private emitAsset3DStatusChange() {
+    this.onAsset3DStatusChange?.(this.getAsset3DStatusMap());
+  }
+
+  private static monsterSlotFromArchetype(key: MonsterArchetypeKey): Custom3DModelSlotId {
+    switch (key) {
+      case 'rabbit':
+        return 'monster_rabbit';
+      case 'wolf':
+        return 'monster_wolf';
+      case 'bear':
+        return 'monster_bear';
+      case 'goblin':
+        return 'monster_goblin';
+      case 'skeleton':
+        return 'monster_skeleton';
+      case 'orc':
+        return 'monster_orc';
+      case 'death_knight':
+        return 'monster_death_knight';
+      case 'boss':
+      default:
+        return 'monster_boss';
+    }
+  }
+
+  private static monsterArchetypeFromSlot(slotId: Custom3DModelSlotId): MonsterArchetypeKey | null {
+    switch (slotId) {
+      case 'monster_rabbit':
+        return 'rabbit';
+      case 'monster_wolf':
+        return 'wolf';
+      case 'monster_bear':
+        return 'bear';
+      case 'monster_goblin':
+        return 'goblin';
+      case 'monster_skeleton':
+        return 'skeleton';
+      case 'monster_orc':
+        return 'orc';
+      case 'monster_death_knight':
+        return 'death_knight';
+      case 'monster_boss':
+        return 'boss';
+      default:
+        return null;
+    }
+  }
+
+  private applyWorldSlotTemplate(
+    slotId:
+      | 'congress'
+      | 'shrine_a'
+      | 'shrine_b'
+      | 'shrine_c'
+      | 'res_food'
+      | 'res_gold'
+      | 'res_stone'
+      | 'res_wood'
+      | 'res_iron'
+      | 'res_crystal',
+    template: THREE.Group | null
+  ) {
+    const prev = this.worldCustomAssetTemplates.get(slotId);
+    if (prev && prev !== template) {
+      disposeNormalized3DSubtree(prev);
+      this.worldCustomAssetTemplates.delete(slotId);
+    }
+    if (template) {
+      this.worldCustomAssetTemplates.set(slotId, template);
+    }
+    const targets = this.worldSlotTargets.get(slotId);
+    if (!targets) return;
+    for (let i = 0; i < targets.length; i++) {
+      const t = targets[i];
+      while (t.customSlot.children.length > 0) {
+        t.customSlot.remove(t.customSlot.children[0]);
+      }
+      if (template) {
+        const cloned = SkeletonUtils.clone(template);
+        cloned.scale.setScalar(t.scale ?? 1);
+        t.customSlot.add(cloned);
+        t.customSlot.visible = true;
+        t.proceduralGroup.visible = false;
+      } else {
+        t.customSlot.visible = false;
+        t.proceduralGroup.visible = true;
+      }
+    }
+  }
+
+  private async applyAsset3DBuffer(
+    slotId: Custom3DModelSlotId,
+    buf: ArrayBuffer | null,
+    basePath: string,
+    source: 'custom' | 'local' | 'procedural',
+    fileName?: string
+  ): Promise<void> {
+    const loader = this.getGltfLoader();
+    const maxAniso = Math.min(8, this.renderer?.capabilities?.getMaxAnisotropy?.() || 1);
+    const spec = ASSET_3D_SLOT_MAP[slotId];
+
+    if (slotId === 'cavalry') {
+      if (buf && source !== 'procedural') {
+        const gltf = await loader.parseAsync(buf.slice(0), basePath);
+        const normalized = normalizeCustomCavalryScene(gltf.scene, maxAniso);
+        this.cachedCavalryGlbBuffer = { buffer: buf.slice(0), basePath };
+        this.cavalryGateGuardFactory?.applyCustomTemplate(normalized, gltf.animations);
+        if (this.insideKingdom3D) {
+          await this.insideKingdom3D.applyCavalryGlbBuffer(loader, buf, basePath, maxAniso);
+        }
+        this.cavalryModelStatus = { source, fileName };
+      } else {
+        this.cachedCavalryGlbBuffer = null;
+        this.cavalryGateGuardFactory?.applyCustomTemplate(null, []);
+        if (this.insideKingdom3D) {
+          await this.insideKingdom3D.applyCavalryGlbBuffer(loader, null, '', maxAniso);
+        }
+        this.cavalryModelStatus = { source: 'procedural' };
+      }
+      this.asset3DStatusMap[slotId] = { ...this.cavalryModelStatus };
+      this.onCavalryModelStatusChange?.(this.getCavalryModelStatus());
+      this.forceShadowUpdate = true;
+      if (this.renderer?.shadowMap.enabled) this.renderer.shadowMap.needsUpdate = true;
+      this.emitAsset3DStatusChange();
+      return;
+    }
+
+    if (slotId === 'infantry' || slotId === 'archer') {
+      if (buf && source !== 'procedural') {
+        const gltf = await loader.parseAsync(buf.slice(0), basePath);
+        const normalized = normalizeCustom3DScene(gltf.scene, {
+          targetHeight: spec.targetHeight,
+          maxFootprint: spec.maxFootprint,
+          fallbackColorHex: spec.fallbackColorHex,
+          maxAniso,
+        });
+        this.cachedAssetGlbBuffers.set(slotId, { buffer: buf.slice(0), basePath });
+        this.ensureTroopUnit3DFactory().applyCustomTemplate(slotId, normalized, gltf.animations);
+        if (this.insideKingdom3D) {
+          await this.insideKingdom3D.applyFootTroopGlbBuffer(loader, slotId, buf, basePath, maxAniso);
+        }
+        this.asset3DStatusMap[slotId] = { source, fileName };
+      } else {
+        this.cachedAssetGlbBuffers.delete(slotId);
+        this.troopUnit3DFactory?.applyCustomTemplate(slotId, null, []);
+        if (this.insideKingdom3D) {
+          await this.insideKingdom3D.applyFootTroopGlbBuffer(loader, slotId, null, '', maxAniso);
+        }
+        this.asset3DStatusMap[slotId] = { source: 'procedural' };
+      }
+      this.forceShadowUpdate = true;
+      if (this.renderer?.shadowMap.enabled) this.renderer.shadowMap.needsUpdate = true;
+      this.emitAsset3DStatusChange();
+      return;
+    }
+
+    const monsterArch = WorldMap.monsterArchetypeFromSlot(slotId);
+    if (monsterArch) {
+      if (buf && source !== 'procedural') {
+        const gltf = await loader.parseAsync(buf.slice(0), basePath);
+        const normalized = normalizeCustom3DScene(gltf.scene, {
+          targetHeight: spec.targetHeight,
+          maxFootprint: spec.maxFootprint,
+          fallbackColorHex: spec.fallbackColorHex,
+          maxAniso,
+          alignLongAxisToZ: monsterArch === 'wolf' || monsterArch === 'bear',
+        });
+        this.ensureMonster3DFactory().applyCustomTemplate(monsterArch, normalized, gltf.animations);
+        this.asset3DStatusMap[slotId] = { source, fileName };
+      } else {
+        this.monster3DFactory?.applyCustomTemplate(monsterArch, null, []);
+        this.asset3DStatusMap[slotId] = { source: 'procedural' };
+      }
+      this.forceShadowUpdate = true;
+      if (this.renderer?.shadowMap.enabled) this.renderer.shadowMap.needsUpdate = true;
+      this.emitAsset3DStatusChange();
+      return;
+    }
+
+    if (spec.category === 'kingdom_buildings') {
+      if (buf && source !== 'procedural') {
+        this.cachedAssetGlbBuffers.set(slotId, { buffer: buf.slice(0), basePath });
+        if (this.insideKingdom3D) {
+          await this.insideKingdom3D.applyBuildingCategoryGlbBuffer(
+            loader,
+            slotId as MergeBuildingCategory,
+            buf,
+            basePath,
+            maxAniso
+          );
+        }
+        this.asset3DStatusMap[slotId] = { source, fileName };
+      } else {
+        this.cachedAssetGlbBuffers.delete(slotId);
+        if (this.insideKingdom3D) {
+          await this.insideKingdom3D.applyBuildingCategoryGlbBuffer(
+            loader,
+            slotId as MergeBuildingCategory,
+            null,
+            '',
+            maxAniso
+          );
+        }
+        this.asset3DStatusMap[slotId] = { source: 'procedural' };
+      }
+      this.forceShadowUpdate = true;
+      if (this.renderer?.shadowMap.enabled) this.renderer.shadowMap.needsUpdate = true;
+      this.emitAsset3DStatusChange();
+      return;
+    }
+
+    // World buildings (congress, shrine_a/b/c) & Mainland resources (res_*)
+    const worldSlot = slotId as
+      | 'congress'
+      | 'shrine_a'
+      | 'shrine_b'
+      | 'shrine_c'
+      | 'res_food'
+      | 'res_gold'
+      | 'res_stone'
+      | 'res_wood'
+      | 'res_iron'
+      | 'res_crystal';
+    if (buf && source !== 'procedural') {
+      const gltf = await loader.parseAsync(buf.slice(0), basePath);
+      const normalized = normalizeCustom3DScene(gltf.scene, {
+        targetHeight: spec.targetHeight,
+        maxFootprint: spec.maxFootprint,
+        fallbackColorHex: spec.fallbackColorHex,
+        maxAniso,
+      });
+      this.applyWorldSlotTemplate(worldSlot, normalized);
+      this.asset3DStatusMap[slotId] = { source, fileName };
+    } else {
+      this.applyWorldSlotTemplate(worldSlot, null);
+      this.asset3DStatusMap[slotId] = { source: 'procedural' };
+    }
+    this.forceShadowUpdate = true;
+    if (this.renderer?.shadowMap.enabled) this.renderer.shadowMap.needsUpdate = true;
+    this.emitAsset3DStatusChange();
+  }
+
+  public async reloadAsset3DSlot(slotId: Custom3DModelSlotId): Promise<Asset3DSlotStatus> {
+    if (slotId === 'cavalry') {
+      return this.reloadCavalryGlbModel();
+    }
+    const nextToken = (this.assetLoadTokens.get(slotId) ?? 0) + 1;
+    this.assetLoadTokens.set(slotId, nextToken);
+    const spec = ASSET_3D_SLOT_MAP[slotId];
+
+    // 1. Check IndexedDB user-uploaded custom GLB
+    try {
+      const rec = await loadCustomAssetGlb(slotId);
+      if (this.assetLoadTokens.get(slotId) !== nextToken || this.isDisposed) {
+        return this.asset3DStatusMap[slotId] ?? { source: 'procedural' };
+      }
+      if (rec?.buffer) {
+        await this.applyAsset3DBuffer(slotId, rec.buffer, '', 'custom', rec.fileName);
+        return this.asset3DStatusMap[slotId] ?? { source: 'custom', fileName: rec.fileName };
+      }
+    } catch (err) {
+      console.warn(`Failed to parse custom uploaded GLB for ${slotId}:`, err);
+    }
+
+    // 2. Check optional local drop-in URL if non-empty
+    if (spec.localDropInUrl) {
+      try {
+        const resp = await fetch(spec.localDropInUrl, { cache: 'no-store' });
+        if (this.assetLoadTokens.get(slotId) !== nextToken || this.isDisposed) {
+          return this.asset3DStatusMap[slotId] ?? { source: 'procedural' };
+        }
+        if (resp.ok) {
+          const ct = (resp.headers.get('content-type') || '').toLowerCase();
+          if (!ct.includes('text/html')) {
+            const buf = await resp.arrayBuffer();
+            if (isValidGlbOrGltfBuffer(buf)) {
+              const fileName = spec.localDropInUrl.split('/').pop() || `${slotId}.glb`;
+              await this.applyAsset3DBuffer(slotId, buf, '/assets/models/', 'local', fileName);
+              return this.asset3DStatusMap[slotId] ?? { source: 'local', fileName };
+            }
+          }
+        }
+      } catch {
+        // Optional drop-in GLB absent; fall back to procedural 3D model
+      }
+    }
+
+    // 3. Fallback to procedural 3D asset
+    if (this.assetLoadTokens.get(slotId) === nextToken && !this.isDisposed) {
+      await this.applyAsset3DBuffer(slotId, null, '', 'procedural');
+    }
+    return this.asset3DStatusMap[slotId] ?? { source: 'procedural' };
+  }
+
+  public async loadAllCustomAssetGlbSlots(): Promise<Asset3DStatusMap> {
+    const records = await loadAllCustomAssetRecords();
+    const promises: Promise<unknown>[] = [];
+    for (let i = 0; i < ASSET_3D_SLOT_CATALOG.length; i++) {
+      const slotId = ASSET_3D_SLOT_CATALOG[i].slotId;
+      if (slotId === 'cavalry') continue;
+      const rec = records[slotId];
+      if (rec?.buffer) {
+        promises.push(
+          this.applyAsset3DBuffer(slotId, rec.buffer, '', 'custom', rec.fileName).catch((err) => {
+            console.warn(`Failed applying saved custom GLB for ${slotId}:`, err);
+          })
+        );
+      } else if (!this.asset3DStatusMap[slotId]) {
+        this.asset3DStatusMap[slotId] = { source: 'procedural' };
+      }
+    }
+    await Promise.all(promises);
+    this.emitAsset3DStatusChange();
+    return this.getAsset3DStatusMap();
+  }
+
+  public async uploadCustomAssetGlb(slotId: Custom3DModelSlotId, file: File): Promise<Asset3DSlotStatus> {
+    await saveCustomAssetGlb(slotId, file);
+    return this.reloadAsset3DSlot(slotId);
+  }
+
+  public async importCustomAssetGlbUrl(slotId: Custom3DModelSlotId, rawUrl: string): Promise<Asset3DSlotStatus> {
+    await saveCustomAssetGlbFromUrl(slotId, rawUrl);
+    return this.reloadAsset3DSlot(slotId);
+  }
+
+  public async resetCustomAssetGlb(slotId: Custom3DModelSlotId): Promise<Asset3DSlotStatus> {
+    await clearCustomAssetGlb(slotId);
+    return this.reloadAsset3DSlot(slotId);
+  }
+
+  public async reloadCavalryGlbModel(): Promise<{ source: 'custom' | 'local' | 'procedural'; fileName?: string }> {
+    const token = ++this.cavalryLoadToken;
+    const loader = this.getGltfLoader();
+    const maxAniso = Math.min(8, this.renderer?.capabilities?.getMaxAnisotropy?.() || 1);
+
+    const applyBuffer = async (
+      buf: ArrayBuffer,
+      basePath: string,
+      source: 'custom' | 'local',
+      fileName: string
+    ) => {
+      const gltf = await loader.parseAsync(buf.slice(0), basePath);
+      if (token !== this.cavalryLoadToken || this.isDisposed) return false;
+
+      const normalized = normalizeCustomCavalryScene(gltf.scene, maxAniso);
+      this.cachedCavalryGlbBuffer = { buffer: buf.slice(0), basePath };
+      this.cavalryGateGuardFactory?.applyCustomTemplate(normalized, gltf.animations);
+      if (this.insideKingdom3D) {
+        await this.insideKingdom3D.applyCavalryGlbBuffer(loader, buf, basePath, maxAniso);
+      }
+      this.cavalryModelStatus = { source, fileName };
+      this.asset3DStatusMap.cavalry = { source, fileName };
+      this.forceShadowUpdate = true;
+      if (this.renderer && this.renderer.shadowMap.enabled) {
+        this.renderer.shadowMap.needsUpdate = true;
+      }
+      this.onCavalryModelStatusChange?.(this.getCavalryModelStatus());
+      this.emitAsset3DStatusChange();
+      return true;
+    };
+
+    // 1. Check user-uploaded IndexedDB GLB first
+    try {
+      const customRec = await loadCustomCavalryGlb();
+      if (token !== this.cavalryLoadToken || this.isDisposed) {
+        return this.getCavalryModelStatus();
+      }
+      if (customRec?.buffer) {
+        const applied = await applyBuffer(customRec.buffer, '', 'custom', customRec.fileName);
+        if (applied) return this.getCavalryModelStatus();
+      }
+    } catch (err) {
+      console.warn('Failed to parse custom uploaded cavalry GLB, checking local model slot:', err);
+    }
+
+    // 2. Check optional drop-in /assets/models/cavalry_guard.glb (ignoring SPA HTML fallback)
+    try {
+      const resp = await fetch(LOCAL_CAVALRY_GLB_URL, { cache: 'no-store' });
+      if (token !== this.cavalryLoadToken || this.isDisposed) {
+        return this.getCavalryModelStatus();
+      }
+      if (resp.ok) {
+        const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+        if (!contentType.includes('text/html')) {
+          const buf = await resp.arrayBuffer();
+          const view = new DataView(buf);
+          const isGlbMagic = buf.byteLength >= 4 && view.getUint32(0, true) === 0x46546c67;
+          const isGltfJson = buf.byteLength >= 2 && new Uint8Array(buf)[0] === 0x7b;
+          if (isGlbMagic || isGltfJson) {
+            const applied = await applyBuffer(buf, '/assets/models/', 'local', 'cavalry_guard.glb');
+            if (applied) return this.getCavalryModelStatus();
+          }
+        }
+      }
+    } catch {
+      // Optional local cavalry_guard.glb not present; keep procedural Thakuri Cavalry cleanly
+    }
+
+    // 3. Fallback to procedural 3D Thakuri Cavalry guards
+    if (token === this.cavalryLoadToken && !this.isDisposed) {
+      this.cachedCavalryGlbBuffer = null;
+      this.cavalryGateGuardFactory?.applyCustomTemplate(null, []);
+      if (this.insideKingdom3D) {
+        await this.insideKingdom3D.applyCavalryGlbBuffer(loader, null, '', maxAniso);
+      }
+      this.cavalryModelStatus = { source: 'procedural' };
+      this.asset3DStatusMap.cavalry = { source: 'procedural' };
+      this.forceShadowUpdate = true;
+      if (this.renderer && this.renderer.shadowMap.enabled) {
+        this.renderer.shadowMap.needsUpdate = true;
+      }
+      this.onCavalryModelStatusChange?.(this.getCavalryModelStatus());
+      this.emitAsset3DStatusChange();
+    }
+    return this.getCavalryModelStatus();
   }
 
   private rebuildCastleAnimCache() {
@@ -3531,10 +5262,10 @@ export class WorldMap {
       } else if (ud.isCastleBody) {
         this.animCastleBodies.push({
           obj: child,
-          phase: Number(ud.phase || 0),
-          breathAmp: Number(ud.breathAmp || 0.013),
-          swayAmp: Number(ud.swayAmp || 0.006),
-          speed: Number(ud.speed || 1.2),
+          phase: Number(ud.phase ?? 0),
+          breathAmp: Number(ud.breathAmp ?? 0.013),
+          swayAmp: Number(ud.swayAmp ?? 0.006),
+          speed: Number(ud.speed ?? 1.2),
         });
       }
     };
@@ -3545,10 +5276,11 @@ export class WorldMap {
         const child = cChildren[j];
         inspectChild(child);
         if (child.userData?.isCastleBody) {
-          const bodyChildren = child.children;
-          for (let k = 0; k < bodyChildren.length; k++) {
-            inspectChild(bodyChildren[k]);
-          }
+          child.traverse((descendant) => {
+            if (descendant !== child) {
+              inspectChild(descendant);
+            }
+          });
         }
       }
     }
@@ -3570,6 +5302,7 @@ export class WorldMap {
     for (const id of this.starterResourceIds) {
       this.entitiesMap.delete(id);
       this.resourceMeshesMap.delete(id);
+      this.entityTagSprites.delete(id);
     }
     this.starterResourceIds = [];
 
@@ -3672,7 +5405,9 @@ export class WorldMap {
       hitCollider.userData = { gameEntity: entity };
       rGroup.add(hitCollider);
 
-      rGroup.add(this.createResourceBelowTag(entity));
+      const resTag = this.createResourceBelowTag(entity);
+      rGroup.add(resTag);
+      this.entityTagSprites.set(entity.id, resTag);
 
       this.pickableObjects.push(hitCollider);
       this.starterResourcePickables.push(hitCollider);
@@ -3737,79 +5472,37 @@ export class WorldMap {
   // ============================================================
   // 2. MONSTERS (Uploaded Cutout Sprites + Elemental Aura Rings)
   // ============================================================
+  private getMonster3DScale(key: MonsterArchetypeKey, spriteHeight: number): number {
+    switch (key) {
+      case 'rabbit':
+        return Math.max(0.95, spriteHeight / 1.9);
+      case 'wolf':
+        return Math.max(1.05, spriteHeight / 2.2);
+      case 'bear':
+        return Math.max(1.1, spriteHeight / 2.5);
+      case 'goblin':
+        return Math.max(1.05, spriteHeight / 2.4);
+      case 'skeleton':
+        return Math.max(1.1, spriteHeight / 2.7);
+      case 'orc':
+        return Math.max(1.12, spriteHeight / 3.0);
+      case 'death_knight':
+        return Math.max(1.15, spriteHeight / 3.4);
+      case 'boss':
+      default:
+        return Math.max(1.22, spriteHeight / 6.0);
+    }
+  }
+
   private initMonsters() {
     this.scene.add(this.monstersGroup);
-    prewarmMonsterCutouts();
+    this.ensureMonster3DFactory();
 
     // Shared soft radial contact & directional cast shadow materials across all monsters
     const contactShadowMat = createContactShadowMaterial('radial', 0.72);
     const directionalShadowMat = createContactShadowMaterial('radial', 0.42);
     this.monsterContactShadowMat = contactShadowMat;
     this.monsterDirectionalShadowMat = directionalShadowMat;
-
-    const maxAniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
-    const spriteMatCache = new Map<
-      MonsterArchetypeKey,
-      {
-        matWest: THREE.SpriteMaterial;
-        matEast: THREE.SpriteMaterial;
-        aspect: number;
-        sprites: Array<{ sprite: THREE.Sprite; height: number }>;
-      }
-    >();
-
-    const getArchetypeSpriteEntry = (key: MonsterArchetypeKey, defaultAspect: number) => {
-      const existing = spriteMatCache.get(key);
-      if (existing) return existing;
-
-      const entry = {
-        matWest: new THREE.SpriteMaterial({
-          transparent: true,
-          alphaTest: 0.05,
-          depthWrite: true,
-          side: THREE.DoubleSide,
-          visible: false,
-        }),
-        matEast: new THREE.SpriteMaterial({
-          transparent: true,
-          alphaTest: 0.05,
-          depthWrite: true,
-          side: THREE.DoubleSide,
-          visible: false,
-        }),
-        aspect: defaultAspect,
-        sprites: [] as Array<{ sprite: THREE.Sprite; height: number }>,
-      };
-      spriteMatCache.set(key, entry);
-
-      const { westTexture, eastTexture, aspectRatio } = getSharedMonsterDirectionalTextures(
-        key,
-        maxAniso,
-        (readyAspect, readyWest, readyEast) => {
-          entry.aspect = readyAspect;
-          entry.matWest.map = readyWest;
-          entry.matWest.visible = true;
-          entry.matWest.needsUpdate = true;
-          entry.matEast.map = readyEast;
-          entry.matEast.visible = true;
-          entry.matEast.needsUpdate = true;
-          for (let i = 0; i < entry.sprites.length; i++) {
-            const item = entry.sprites[i];
-            item.sprite.scale.set(item.height * readyAspect, item.height, 1);
-          }
-        }
-      );
-      if (westTexture && eastTexture) {
-        entry.matWest.map = westTexture;
-        entry.matWest.visible = true;
-        entry.matWest.needsUpdate = true;
-        entry.matEast.map = eastTexture;
-        entry.matEast.visible = true;
-        entry.matEast.needsUpdate = true;
-      }
-      entry.aspect = aspectRatio;
-      return entry;
-    };
 
     // Cache aura ring geometries, directional chevron geometries & materials by archetype
     const auraGeoCache = new Map<string, THREE.RingGeometry>();
@@ -3912,9 +5605,14 @@ export class WorldMap {
       monsterBadge.renderOrder = 15;
       monsterBadge.userData = { belowTagDist, belowTagY: tagY };
       group.add(monsterBadge);
+      this.entityTagSprites.set(entity.id, monsterBadge);
 
       this.pickableObjects.push(hitCollider);
       this.monstersGroup.add(group);
+      this.monsterHomeRegistry.set(entity.id, {
+        homeX: entity.position[0],
+        homeZ: entity.position[2],
+      });
     };
 
     for (let mIdx = 0; mIdx < WORLD_MONSTERS.length; mIdx++) {
@@ -4018,30 +5716,24 @@ export class WorldMap {
       }
       mGroup.add(auraDirGroup);
 
-      // 3. Exact Uploaded PNG Cutout Sprite Standee (feet firmly planted at y = 0)
+      // 3. Articulated 3D Monster Model (feet firmly planted at y = 0, facing monsterYaw)
       const bodyRoot = new THREE.Group();
       bodyRoot.position.set(0, 0, 0);
-      bodyRoot.frustumCulled = false;
       bodyRoot.userData = {
         isMonsterBodyRoot: true,
         baseY: 0,
       };
 
-      const spriteEntry = getArchetypeSpriteEntry(artCfg.key, artCfg.initialAspect);
-      const monsterSprite = new THREE.Sprite(initialFacingEast ? spriteEntry.matEast : spriteEntry.matWest);
-      monsterSprite.center.set(0.5, 0);
-      monsterSprite.scale.set(artCfg.spriteHeight * spriteEntry.aspect, artCfg.spriteHeight, 1);
-      monsterSprite.renderOrder = 12;
-      monsterSprite.frustumCulled = false;
-      spriteEntry.sprites.push({ sprite: monsterSprite, height: artCfg.spriteHeight });
-      bodyRoot.add(monsterSprite);
+      const monsterScale = this.getMonster3DScale(artCfg.key, artCfg.spriteHeight);
+      const monsterRig = this.ensureMonster3DFactory().createMonster(artCfg.key, monsterScale);
+      monsterRig.group.rotation.y = initialFacingYaw;
+      bodyRoot.add(monsterRig.group);
 
       mGroup.add(bodyRoot);
       mGroup.userData = {
         facingYaw: initialFacingYaw,
         facingEast: initialFacingEast,
-        monsterSprite,
-        spriteEntry,
+        monsterRig,
         auraDirGroup,
       };
       registerMonster(mGroup, mData, artCfg.belowTagDist);
@@ -4077,11 +5769,16 @@ export class WorldMap {
     };
 
     const sub = rData.subtype;
+    const resProceduralRoot = new THREE.Group();
+    const resCustomSlot = new THREE.Group();
+    resCustomSlot.visible = false;
+    rGroup.add(resProceduralRoot);
+    rGroup.add(resCustomSlot);
 
     if (sub === 'wood') {
       // WOODEN LUMBER CAMP: Sawmill pavilion, spinning saw bench, pyramidal log stacks (bark + end-grain),
       // freshly cut stump with embedded felling axe, log wagon, and living swaying cedar trees.
-      addPart(rGroup, new THREE.CylinderGeometry(4.8, 5.4, 0.35, 10), mats.farmlandSoil, 0, -0.05, 0);
+      addPart(resProceduralRoot, new THREE.CylinderGeometry(4.8, 5.4, 0.35, 10), mats.farmlandSoil, 0, -0.05, 0);
 
       const resPhase = rData.position[0] * 0.017 + rData.position[2] * 0.013;
 
@@ -4450,6 +6147,27 @@ export class WorldMap {
     rGroup.add(resShadow.mesh);
     this.worldBuildingShadowEntries.push(resShadow.entry);
 
+    // Move all procedural children added directly to rGroup inside resProceduralRoot for clean GLB swaps
+    for (let i = rGroup.children.length - 1; i >= 0; i--) {
+      const ch = rGroup.children[i];
+      if (ch !== resProceduralRoot && ch !== resCustomSlot && ch !== resShadow.mesh) {
+        resProceduralRoot.add(ch);
+      }
+    }
+    const resSlotId: 'res_food' | 'res_gold' | 'res_stone' | 'res_wood' | 'res_iron' | 'res_crystal' =
+      sub === 'farm'
+        ? 'res_food'
+        : sub === 'gold'
+          ? 'res_gold'
+          : sub === 'stone'
+            ? 'res_stone'
+            : sub === 'wood'
+              ? 'res_wood'
+              : sub === 'crystal'
+                ? 'res_crystal'
+                : 'res_iron';
+    this.registerWorldSlotTarget(resSlotId, resProceduralRoot, resCustomSlot, 1.0);
+
     return rGroup;
   }
 
@@ -4469,7 +6187,9 @@ export class WorldMap {
       hitCollider.userData = { gameEntity: entity };
       group.add(hitCollider);
 
-      group.add(this.createResourceBelowTag(entity));
+      const resTag = this.createResourceBelowTag(entity);
+      group.add(resTag);
+      this.entityTagSprites.set(entity.id, resTag);
 
       this.pickableObjects.push(hitCollider);
       this.resourcesGroup.add(group);
@@ -4546,64 +6266,34 @@ export class WorldMap {
     this.armyGroup.visible = false;
     this.scene.add(this.armyGroup);
 
-    // Live procedural 3D vanguard officer driven by Three.js AnimationMixer
+    // Keep procedural rig dormant so the detailed Magar Infantry sprite warriors lead unobstructed
     this.vanguard3DRig = createProceduralUnitRig('magar_infantry');
-    this.vanguard3DRig.rootGroup.scale.setScalar(1.65);
-    this.vanguard3DRig.rootGroup.position.set(0, 0, 2.35);
-    this.vanguard3DRig.rootGroup.traverse((ch) => {
-      const m = ch as THREE.Mesh;
-      if (m.isMesh) {
-        m.castShadow = true;
-        m.receiveShadow = true;
-      }
-    });
-    const vanguardContact = createFlatContactShadow({
-      width: 1.65,
-      depth: 1.65,
-      y: 0.05,
-      material: this.ensureUnitShadowMat(),
-      shiftAmount: 0.25,
-      renderOrder: 2,
-    });
-    this.vanguard3DRig.rootGroup.add(vanguardContact.mesh);
-    this.armyGroup.add(this.vanguard3DRig.rootGroup);
+    this.vanguard3DRig.rootGroup.visible = false;
 
     const maxAniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
-    const initTex = getSharedMagarWarriorDirectionalTextures(3, maxAniso, (readyAspect, readyWest, readyEast) => {
-      if (this.currentArmyTier !== 3) return;
-      this.armyWarriorAspect = readyAspect;
-      if (this.armyWarriorSpriteMatWest) {
-        this.armyWarriorSpriteMatWest.map = readyWest;
-        this.armyWarriorSpriteMatWest.visible = true;
-        this.armyWarriorSpriteMatWest.needsUpdate = true;
-      }
-      if (this.armyWarriorSpriteMatEast) {
-        this.armyWarriorSpriteMatEast.map = readyEast;
-        this.armyWarriorSpriteMatEast.visible = true;
-        this.armyWarriorSpriteMatEast.needsUpdate = true;
-      }
-      for (let i = 0; i < this.armyWarriorSprites.length; i++) {
-        const item = this.armyWarriorSprites[i];
-        item.sprite.scale.set(item.baseHeight * readyAspect, item.baseHeight, 1);
-      }
-    });
-    this.armyWarriorAspect = initTex.aspectRatio;
-    this.armyWarriorSpriteMatWest = new THREE.SpriteMaterial({
-      map: initTex.westTexture,
-      transparent: true,
-      alphaTest: 0.05,
-      depthWrite: true,
-      side: THREE.DoubleSide,
-      visible: Boolean(initTex.westTexture),
-    });
-    this.armyWarriorSpriteMatEast = new THREE.SpriteMaterial({
-      map: initTex.eastTexture,
-      transparent: true,
-      alphaTest: 0.05,
-      depthWrite: true,
-      side: THREE.DoubleSide,
-      visible: Boolean(initTex.eastTexture),
-    });
+    if (!this.warriorPlaceholderMat) {
+      this.warriorPlaceholderMat = new THREE.SpriteMaterial({
+        transparent: true,
+        alphaTest: 0.05,
+        depthWrite: true,
+        visible: false,
+      });
+    }
+    const combatClasses: CombatUnitClass[] = ['infantry', 'archer'];
+    for (const cls of combatClasses) {
+      this.playerUnitPools[cls] = createUnitMaterialPool(cls, 'player', maxAniso, () => {
+        const pool = this.playerUnitPools[cls];
+        const idleMat = pool?.getIdleFallbackMaterial();
+        const aspect = UNIT_FRAME_SPECS[cls].aspect;
+        for (let i = 0; i < this.armyWarriorSprites.length; i++) {
+          const item = this.armyWarriorSprites[i];
+          if (item.unitClass === cls) {
+            item.sprite.scale.set(item.baseHeight * aspect, item.baseHeight, 1);
+            if (idleMat) item.sprite.material = idleMat;
+          }
+        }
+      });
+    }
 
     this.armyCommanderRingMat = new THREE.MeshBasicMaterial({
       color: 0xfacc15,
@@ -4628,29 +6318,31 @@ export class WorldMap {
     });
 
     // Battalion ground directional facing ring + bright forward chevron (+Z = march direction)
+    this.armyBattalionRingMat = new THREE.MeshBasicMaterial({
+      color: 0xfacc15,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+    });
     const battalionRing = new THREE.Mesh(
       new THREE.RingGeometry(2.85, 3.22, 36),
-      new THREE.MeshBasicMaterial({
-        color: 0xfacc15,
-        side: THREE.DoubleSide,
-        transparent: true,
-        opacity: 0.42,
-        depthWrite: false,
-      })
+      this.armyBattalionRingMat
     );
     battalionRing.rotation.x = -Math.PI / 2;
     battalionRing.position.set(0, 0.09, 0.35);
     this.armyGroup.add(battalionRing);
 
+    this.armyBattalionChevronMat = new THREE.MeshBasicMaterial({
+      color: 0xfef08a,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+    });
     const battalionChevron = new THREE.Mesh(
       new THREE.ConeGeometry(0.75, 1.35, 3),
-      new THREE.MeshBasicMaterial({
-        color: 0xfef08a,
-        side: THREE.DoubleSide,
-        transparent: true,
-        opacity: 0.92,
-        depthWrite: false,
-      })
+      this.armyBattalionChevronMat
     );
     battalionChevron.rotation.x = Math.PI / 2; // +Y tip maps to +Z forward
     battalionChevron.scale.set(1, 1, 0.14);
@@ -4702,7 +6394,7 @@ export class WorldMap {
     this.armyHeroGroup.add(this.armyHeroSprite);
     this.armyGroup.add(this.armyHeroGroup);
 
-    // 2. Front Vanguard Flag-Bearer & Honor Guard (+Z Front Rank) + 13 Ranked Infantry Behind
+    // 2. Front Vanguard Flag-Bearer & Honor Guard (+Z Front Rank) + 13 Ranked Troops Behind (3D Cavalry for Thakuri Cavalry)
     this.armyWarriorSprites = [];
     const slotLayout: Array<{ x: number; z: number; isFrontVanguard: boolean; isFlagBearer?: boolean }> = [
       // Front Flag-Bearer & Honor Guard right behind Hero apex
@@ -4726,8 +6418,18 @@ export class WorldMap {
       { x: 1.1, z: -1.75, isFrontVanguard: false },
     ];
 
+    const defaultSlotClasses: CombatUnitClass[] = [
+      'infantry', 'infantry',
+      'cavalry', 'infantry', 'infantry', 'infantry', 'cavalry',
+      'cavalry', 'infantry', 'archer', 'infantry', 'cavalry',
+      'archer', 'archer', 'archer',
+    ];
+
+    const cavFactory = this.ensureCavalryGateGuardFactory();
+    const troopFactory = this.ensureTroopUnit3DFactory();
     for (let i = 0; i < slotLayout.length; i++) {
       const slot = slotLayout[i];
+      const unitClass = defaultSlotClasses[i] || 'infantry';
       const warrior = new THREE.Group();
       warrior.position.set(slot.x, 0, slot.z);
       warrior.userData = {
@@ -4739,18 +6441,49 @@ export class WorldMap {
 
       const shadowDisc = new THREE.Mesh(unitShadowGeo, unitShadowMat);
       shadowDisc.rotation.x = -Math.PI / 2;
-      shadowDisc.position.y = 0.04;
+      shadowDisc.position.y = 0.025;
       warrior.add(shadowDisc);
 
-      const baseHeight = slot.isFrontVanguard ? 2.85 : 2.65;
-      const wSprite = new THREE.Sprite(this.armyWarriorSpriteMatWest);
+      const baseHeight =
+        unitClass === 'cavalry'
+          ? slot.isFrontVanguard
+            ? 3.55
+            : 3.35
+          : slot.isFrontVanguard
+            ? 3.25
+            : 3.0;
+      const spriteCls: CombatUnitClass = unitClass === 'cavalry' ? 'infantry' : unitClass;
+      const startMat =
+        this.playerUnitPools[spriteCls]?.getIdleFallbackMaterial() || this.warriorPlaceholderMat!;
+      const wSprite = new THREE.Sprite(startMat);
       wSprite.center.set(0.5, 0);
-      wSprite.position.y = 0.05;
-      wSprite.scale.set(baseHeight * this.armyWarriorAspect, baseHeight, 1);
+      wSprite.position.y = 0.065;
+      wSprite.scale.set(baseHeight * UNIT_FRAME_SPECS[spriteCls].aspect, baseHeight, 1);
       wSprite.renderOrder = slot.isFrontVanguard ? 12 : 11;
       wSprite.frustumCulled = false;
+      wSprite.visible = false;
       warrior.add(wSprite);
-      this.armyWarriorSprites.push({ sprite: wSprite, baseHeight, idx: i });
+
+      let cavalryRig: CavalryGateGuardInstance | null = null;
+      let troopRig: TroopUnit3DInstance | null = null;
+      if (unitClass === 'cavalry') {
+        cavalryRig = cavFactory.createGuard('my', slot.isFrontVanguard ? 1.18 : 1.06);
+        warrior.add(cavalryRig.group);
+      } else {
+        troopRig = troopFactory.createUnit(unitClass, 'my', slot.isFrontVanguard ? 1.24 : 1.14);
+        warrior.add(troopRig.group);
+      }
+
+      this.armyWarriorSprites.push({
+        warriorGroup: warrior,
+        sprite: wSprite,
+        cavalryRig,
+        troopRig,
+        isFrontVanguard: slot.isFrontVanguard,
+        baseHeight,
+        idx: i,
+        unitClass,
+      });
 
       // Attach Royal Dragon Silk Standard & Beacon directly onto the Front Flag-Bearer troop
       if (slot.isFlagBearer) {
@@ -4811,52 +6544,27 @@ export class WorldMap {
     this.currentArmyTier = tier;
     const totalForgeRank = Math.max(0, (ranks.weapon || 0) + (ranks.shield || 0) + (ranks.armor || 0));
     const maxAniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+    const tierSpec = MAGAR_PROGRESSION_SPECS[tier];
 
-    const { westTexture, eastTexture, aspectRatio } = getSharedMagarWarriorDirectionalTextures(
-      tier,
-      maxAniso,
-      (readyAspect, readyWest, readyEast) => {
-        if (this.currentArmyTier !== tier) return;
-        this.armyWarriorAspect = readyAspect;
-        if (this.armyWarriorSpriteMatWest) {
-          this.armyWarriorSpriteMatWest.map = readyWest;
-          this.armyWarriorSpriteMatWest.visible = true;
-          this.armyWarriorSpriteMatWest.needsUpdate = true;
-        }
-        if (this.armyWarriorSpriteMatEast) {
-          this.armyWarriorSpriteMatEast.map = readyEast;
-          this.armyWarriorSpriteMatEast.visible = true;
-          this.armyWarriorSpriteMatEast.needsUpdate = true;
-        }
-        for (let i = 0; i < this.armyWarriorSprites.length; i++) {
-          const item = this.armyWarriorSprites[i];
-          item.sprite.scale.set(item.baseHeight * readyAspect, item.baseHeight, 1);
-        }
-      }
-    );
-
-    this.armyWarriorAspect = aspectRatio;
     const tintHex = totalForgeRank >= 6 ? 0xfef9c3 : totalForgeRank >= 3 ? 0xfffbeb : 0xffffff;
-    if (this.armyWarriorSpriteMatWest) {
-      if (westTexture) {
-        this.armyWarriorSpriteMatWest.map = westTexture;
-        this.armyWarriorSpriteMatWest.visible = true;
-      }
-      this.armyWarriorSpriteMatWest.color.setHex(tintHex);
-      this.armyWarriorSpriteMatWest.needsUpdate = true;
+    for (const cls of ['infantry', 'archer', 'cavalry'] as const) {
+      this.playerUnitPools[cls]?.setTintHex(tintHex);
     }
-    if (this.armyWarriorSpriteMatEast) {
-      if (eastTexture) {
-        this.armyWarriorSpriteMatEast.map = eastTexture;
-        this.armyWarriorSpriteMatEast.visible = true;
-      }
-      this.armyWarriorSpriteMatEast.color.setHex(tintHex);
-      this.armyWarriorSpriteMatEast.needsUpdate = true;
+
+    if (this.armyBattalionRingMat && tierSpec) {
+      this.armyBattalionRingMat.color.set(tierSpec.rarityColor);
+    }
+    if (this.armyBattalionChevronMat && tierSpec) {
+      this.armyBattalionChevronMat.color.set(tierSpec.rarityColor);
     }
 
     for (let i = 0; i < this.armyWarriorSprites.length; i++) {
       const item = this.armyWarriorSprites[i];
-      item.sprite.scale.set(item.baseHeight * aspectRatio, item.baseHeight, 1);
+      item.sprite.scale.set(
+        item.baseHeight * UNIT_FRAME_SPECS[item.unitClass].aspect,
+        item.baseHeight,
+        1
+      );
     }
 
     if (this.armyCommanderRing) {
@@ -4978,6 +6686,7 @@ export class WorldMap {
       initialTarget: [1600, 10, 1568],
       onUpdate: onCameraUpdate,
       onSelectObject: this.handleObjectSelection,
+      onRightClick: this.handleRightClickCommand,
       pickableObjects: this.pickableObjects,
     });
 
@@ -4995,23 +6704,32 @@ export class WorldMap {
     obj: THREE.Object3D | null,
     screenPos: { x: number; y: number } | null
   ) => {
-    // When in 3D Inside Kingdom mode, handle 3D courtyard plot selection
+    // When in 3D Inside Kingdom mode, handle 3D courtyard plot or gate unit selection
     if (this.currentSceneMode === 'kingdom') {
-      if (!obj) return;
+      if (!obj) {
+        this.insideKingdom3D?.clearSelection();
+        return;
+      }
       let curObj: THREE.Object3D | null = obj;
       while (curObj) {
+        if (curObj.userData?.insideUnitId) {
+          this.insideKingdom3D?.handleUnitClick(curObj.userData.insideUnitId as string);
+          return;
+        }
         if (curObj.userData?.insidePlotId) {
           this.insideKingdom3D?.handlePlotClick(curObj.userData.insidePlotId as string, true);
           return;
         }
         curObj = curObj.parent;
       }
+      this.insideKingdom3D?.clearSelection();
       return;
     }
 
     if (!obj) {
       this.selectionIndicator.visible = false;
       this.selectedEntity = null;
+      this.syncSelectedTagVisibility();
       this.onSelectEntity?.(null, null);
       return;
     }
@@ -5028,6 +6746,7 @@ export class WorldMap {
 
     if (foundEntity && !foundEntity.isDefeated) {
       this.selectedEntity = foundEntity;
+      this.syncSelectedTagVisibility();
       if (this.shouldHideSelectionCircle(foundEntity)) {
         this.selectionIndicator.visible = false;
       } else {
@@ -5043,6 +6762,8 @@ export class WorldMap {
 
       // If the player clicked on My Castle, enter 3D Inside Kingdom view!
       if (foundEntity.id === 'my-castle') {
+        this.selectedEntity = null;
+        this.syncSelectedTagVisibility();
         this.setSceneMode('kingdom');
         this.onEnterKingdom?.();
         return;
@@ -5055,20 +6776,109 @@ export class WorldMap {
     } else {
       this.selectionIndicator.visible = false;
       this.selectedEntity = null;
+      this.syncSelectedTagVisibility();
       this.onSelectEntity?.(null, null);
     }
   };
 
-  private shouldHideSelectionCircle(entity: WorldEntity): boolean {
-    if (entity.category === 'monster') return true;
-    if (entity.category === 'resource') {
-      const sub = (entity.subtype || entity.resourceType || '').toLowerCase();
-      if (sub === 'farm' || sub === 'food' || sub === 'wood' || sub === 'stone' || sub === 'gold') {
-        return true;
+  private shouldHideSelectionCircle(_entity: WorldEntity): boolean {
+    return true;
+  }
+
+  public clearSelection(): void {
+    this.selectionIndicator.visible = false;
+    this.selectedEntity = null;
+    this.syncSelectedTagVisibility();
+    this.onSelectEntity?.(null, null);
+  }
+
+  private handleRightClickCommand = (
+    groundPoint: THREE.Vector3 | null,
+    hitObject: THREE.Object3D | null,
+    screenPos: { x: number; y: number }
+  ) => {
+    if (this.currentSceneMode !== 'world') return;
+
+    let cur: THREE.Object3D | null = hitObject;
+    let foundEntity: WorldEntity | null = null;
+    while (cur) {
+      if (cur.userData?.gameEntity) {
+        foundEntity = cur.userData.gameEntity as WorldEntity;
+        break;
+      }
+      cur = cur.parent;
+    }
+
+    if (foundEntity && !foundEntity.isDefeated) {
+      if (foundEntity.category === 'monster' || foundEntity.type === 'enemy_castle') {
+        this.selectedEntity = foundEntity;
+        this.syncSelectedTagVisibility();
+        this.onSelectEntity?.(foundEntity, screenPos);
+        this.dispatchTroops(foundEntity, 'attack');
+        this.spawnShockwave(
+          new THREE.Vector3(foundEntity.position[0], foundEntity.position[1], foundEntity.position[2]),
+          0xef4444,
+          4.2,
+          0.5
+        );
+        return;
+      }
+      if (foundEntity.category === 'resource') {
+        this.selectedEntity = foundEntity;
+        this.syncSelectedTagVisibility();
+        this.onSelectEntity?.(foundEntity, screenPos);
+        this.dispatchTroops(foundEntity, 'mine');
+        this.spawnShockwave(
+          new THREE.Vector3(foundEntity.position[0], foundEntity.position[1], foundEntity.position[2]),
+          0x22c55e,
+          3.8,
+          0.5
+        );
+        return;
+      }
+      if (foundEntity.id === 'my-castle') {
+        this.selectedEntity = foundEntity;
+        this.syncSelectedTagVisibility();
+        this.onSelectEntity?.(foundEntity, screenPos);
+        return;
       }
     }
-    return false;
-  }
+
+    if (!groundPoint) return;
+    const gx = THREE.MathUtils.clamp(groundPoint.x, 40, 3160);
+    const gz = THREE.MathUtils.clamp(groundPoint.z, 40, 3160);
+    if (!this.isDryWalkablePoint(gx, gz)) {
+      this.onAddCombatFloater?.('🌊 BLOCKED BY RIVER', '#38bdf8', screenPos.x, screenPos.y - 16);
+      return;
+    }
+
+    // Cancel external visual override when commanding direct tactical waypoint patrol
+    if (this.externalMarchVisual) return;
+
+    const gy = this.getWalkableGroundHeight(gx, gz);
+    const startVec = this.armyGroup.visible ? this.armyGroup.position : this.armyHomePos;
+    this.armyGroup.position.copy(startVec);
+    this.armyPos.copy(startVec);
+    this.armyGroup.visible = true;
+    this.activeTarget = null;
+    this.armyState = 'PATROL';
+    this.armyRouteFrom = [startVec.x, startVec.y, startVec.z];
+    this.armyRouteTo = [gx, gy, gz];
+    this.armyRouteDistTraveled = 0;
+
+    const preSample = this.computeMarchSample(this.armyRouteFrom, this.armyRouteTo, 0, {});
+    this.armyRouteTotalLen = Math.max(1, preSample.totalLen);
+    this.totalMarchDist = this.armyRouteTotalLen;
+
+    this._tempDest.set(gx, gy, gz);
+    this.spawnShockwave(this._tempDest, 0xfacc15, 3.2, 0.45);
+    this.onArmyStatusUpdate?.(
+      `Vanguard marching to [${Math.round(gx)}, ${Math.round(gz)}]...`,
+      5,
+      'Marching',
+      [startVec.x, startVec.y, startVec.z]
+    );
+  };
 
   // ============================================================
   // 5. TROOP DISPATCH & ACTION EXECUTION
@@ -5082,7 +6892,14 @@ export class WorldMap {
       this.armyGroup.position.copy(this.armyHomePos);
       this.armyPos.copy(this.armyHomePos);
       this.armyGroup.visible = true;
-      this.totalMarchDist = this.armyPos.distanceTo(dest);
+      this.armyRouteFrom = [this.armyHomePos.x, this.armyHomePos.y, this.armyHomePos.z];
+      this.armyRouteTo = [dest.x, dest.y, dest.z];
+      this.armyRouteDistTraveled = 0;
+      const preSample = this.computeMarchSample(this.armyRouteFrom, this.armyRouteTo, 0, {
+        targetId: target.id,
+      });
+      this.armyRouteTotalLen = Math.max(1, preSample.totalLen);
+      this.totalMarchDist = this.armyRouteTotalLen;
       this.combatTimer = 0.55; // Fire initial volley shortly after reaching siege range
       this.onArmyStatusUpdate?.(`Vanguard marching to attack ${target.name}...`, 10, 'Marching', [this.armyPos.x, this.armyPos.y, this.armyPos.z]);
     } else if (action === 'mine') {
@@ -5090,7 +6907,15 @@ export class WorldMap {
       this.armyGroup.position.copy(this.armyHomePos);
       this.armyPos.copy(this.armyHomePos);
       this.armyGroup.visible = true;
-      this.totalMarchDist = this.armyPos.distanceTo(dest);
+      this.armyRouteFrom = [this.armyHomePos.x, this.armyHomePos.y, this.armyHomePos.z];
+      this.armyRouteTo = [dest.x, dest.y, dest.z];
+      this.armyRouteDistTraveled = 0;
+      const preSample = this.computeMarchSample(this.armyRouteFrom, this.armyRouteTo, 0, {
+        targetId: target.id,
+        resourceType: target.resourceType || target.subtype,
+      });
+      this.armyRouteTotalLen = Math.max(1, preSample.totalLen);
+      this.totalMarchDist = this.armyRouteTotalLen;
       this.gatherTimer = 0;
       this.onArmyStatusUpdate?.(`Workforce dispatched to harvest ${target.name}...`, 10, 'Marching', [this.armyPos.x, this.armyPos.y, this.armyPos.z]);
     } else if (action === 'scout') {
@@ -5188,6 +7013,20 @@ export class WorldMap {
         if (!wasDefeated && patch.isDefeated) {
           this.dissolveMonsterIntoSmoke(grp, 'monster');
         } else if (wasDefeated && patch.isDefeated === false) {
+          const home = this.monsterHomeRegistry.get(id);
+          if (home) {
+            const hy = this.getWalkableGroundHeight(home.homeX, home.homeZ);
+            ent.position[0] = home.homeX;
+            ent.position[1] = hy;
+            ent.position[2] = home.homeZ;
+            grp.position.set(home.homeX, hy, home.homeZ);
+          }
+          const ai = this.monsterAiMap.get(id);
+          if (ai) {
+            ai.state = 'patrol';
+            ai.attackCooldown = 0;
+            ai.lungeTimer = 0;
+          }
           grp.visible = true;
           this.spawnImpactSparks(grp.position);
         }
@@ -5287,6 +7126,23 @@ export class WorldMap {
     entity.position = [...newPos];
     cGroup.position.set(newPos[0], newPos[1], newPos[2]);
 
+    // Move that castle's mounted gate cavalry guards & garrison flankers cleanly with the teleported citadel
+    const garrisonSubgroup = this.castleGarrisonSubgroups.get(castleId);
+    if (garrisonSubgroup) {
+      garrisonSubgroup.position.set(newPos[0], 0, newPos[2]);
+      const guardsMeta = this.castleGarrisonGuardsMeta.get(castleId);
+      if (guardsMeta) {
+        for (const gm of guardsMeta) {
+          const gx = newPos[0] + gm.ox;
+          const gz = newPos[2] + gm.oz;
+          const gy = this.getWalkableGroundHeight(gx, gz);
+          gm.cavGroup.position.set(gm.ox, gy, gm.oz);
+          gm.shadowMesh.position.set(gm.ox, gy + 0.04, gm.oz);
+          gm.entity.position = [gx, gy, gz];
+        }
+      }
+    }
+
     // Refresh floating badge sprite with new [X, Z] coords cleanly
     const badgeRef = this.castleBadgeRefs.get(castleId);
     if (badgeRef) {
@@ -5305,6 +7161,8 @@ export class WorldMap {
       refreshedBadge.position.set(0, badgeRef.badgeY, 0);
       cGroup.add(refreshedBadge);
       badgeRef.badgeSprite = refreshedBadge;
+      this.entityTagSprites.set(castleId, refreshedBadge);
+      this.syncSelectedTagVisibility();
     }
 
     if (this.selectedEntity?.id === castleId && !this.shouldHideSelectionCircle(this.selectedEntity)) {
@@ -5322,15 +7180,562 @@ export class WorldMap {
     return [...newPos];
   }
 
+  private computeMarchSample(
+    from: [number, number, number],
+    to: [number, number, number],
+    progress01: number,
+    options: {
+      targetId?: string;
+      phaseStartedAt?: number;
+      phaseDurationMs?: number;
+      isReturning?: boolean;
+      inCombatOrGathering?: boolean;
+      resourceType?: string;
+      flankAngleRad?: number;
+      nowMs?: number;
+    }
+  ) {
+    const nowMs = options.nowMs ?? Date.now();
+    const isReturning = Boolean(options.isReturning);
+    const inCombatOrGathering = Boolean(options.inCombatOrGathering);
+    const liveT = inCombatOrGathering
+      ? 1
+      : options.phaseStartedAt && options.phaseDurationMs
+        ? THREE.MathUtils.clamp(
+            (nowMs - options.phaseStartedAt) / Math.max(250, options.phaseDurationMs),
+            0,
+            1
+          )
+        : THREE.MathUtils.clamp(progress01, 0, 1);
+
+    const targetEnt = options.targetId ? this.entitiesMap.get(options.targetId) : undefined;
+    const entRadius = targetEnt?.radius ?? (options.resourceType ? 2.6 : 4.2);
+    const standoffDist = options.resourceType
+      ? Math.max(2.6, entRadius + 1.8)
+      : Math.max(4.4, entRadius + 2.8);
+
+    const rawDx = to[0] - from[0];
+    const rawDz = to[2] - from[2];
+    const rawDist = Math.hypot(rawDx, rawDz) || 1;
+    let ux = rawDx / rawDist;
+    let uz = rawDz / rawDist;
+
+    if (options.flankAngleRad && Math.abs(options.flankAngleRad) > 0.001) {
+      const cosA = Math.cos(options.flankAngleRad);
+      const sinA = Math.sin(options.flankAngleRad);
+      const rux = ux * cosA - uz * sinA;
+      const ruz = ux * sinA + uz * cosA;
+      ux = rux;
+      uz = ruz;
+    }
+
+    let startX = from[0];
+    let startZ = from[2];
+    let endX = to[0];
+    let endZ = to[2];
+
+    if (!isReturning) {
+      if (rawDist > standoffDist + 1.5) {
+        endX = to[0] - ux * standoffDist;
+        endZ = to[2] - uz * standoffDist;
+      }
+    } else {
+      if (rawDist > standoffDist + 1.5) {
+        startX = from[0] + ux * standoffDist;
+        startZ = from[2] + uz * standoffDist;
+      }
+    }
+
+    let wpCount = 0;
+    const addWp = (wx: number, wz: number) => {
+      if (wpCount < this._marchWaypoints.length) {
+        this._marchWaypoints[wpCount].x = wx;
+        this._marchWaypoints[wpCount].z = wz;
+        wpCount++;
+      }
+    };
+
+    const insertWaypointAt = (idx: number, wx: number, wz: number) => {
+      if (wpCount >= this._marchWaypoints.length) return;
+      for (let i = wpCount; i > idx; i--) {
+        this._marchWaypoints[i].x = this._marchWaypoints[i - 1].x;
+        this._marchWaypoints[i].z = this._marchWaypoints[i - 1].z;
+      }
+      this._marchWaypoints[idx].x = wx;
+      this._marchWaypoints[idx].z = wz;
+      wpCount++;
+    };
+
+    const isPointOnBridge = (px: number, pz: number): boolean => {
+      if (!this.terrainGenerator) return false;
+      return this.terrainGenerator.getNileBridgeHeightAt(px, pz) !== null;
+    };
+
+    const findWaterCrossing = (
+      x0: number,
+      z0: number,
+      x1: number,
+      z1: number
+    ): { branch: 'main' | 'delta_west' | 'delta_east'; x: number; z: number } | null => {
+      const segLen = Math.hypot(x1 - x0, z1 - z0);
+      if (segLen < 6) return null;
+      const steps = Math.min(28, Math.max(6, Math.ceil(segLen / 16)));
+      for (let s = 1; s < steps; s++) {
+        const t = s / steps;
+        const sx = x0 + (x1 - x0) * t;
+        const sz = z0 + (z1 - z0) * t;
+        if (sz < -40 || sz > 3240) continue;
+        if (isPointOnBridge(sx, sz)) continue;
+        const channels = getNileChannelsAtZ(sz);
+        for (let c = 0; c < channels.length; c++) {
+          const ch = channels[c];
+          if (Math.abs(sx - ch.centerX) < ch.halfWidth + 2.2) {
+            return { branch: ch.branch, x: sx, z: sz };
+          }
+        }
+      }
+      return null;
+    };
+
+    const isPointInWater = (px: number, pz: number): boolean => {
+      if (pz < -40 || pz > 3240 || isPointOnBridge(px, pz)) return false;
+      const channels = getNileChannelsAtZ(pz);
+      for (let c = 0; c < channels.length; c++) {
+        if (Math.abs(px - channels[c].centerX) < channels[c].halfWidth + 2.5) return true;
+      }
+      return false;
+    };
+
+    if (this.myCastleAnchor) {
+      const { x: cx, z: cz, scale: s } = this.myCastleAnchor;
+      const gateX = cx;
+      const gateZ = cz + 6.2 * s;
+      const bridgeX = cx;
+      const bridgeZ = cz + 14.8 * s;
+
+      if (!isReturning && Math.hypot(from[0] - cx, from[2] - cz) < 6.5) {
+        addWp(gateX, gateZ);
+        addWp(bridgeX, bridgeZ);
+        if (endZ < bridgeZ - 2.0 * s) {
+          const sign = endX >= cx ? 1 : -1;
+          addWp(cx + sign * 14.5 * s, cz + 11.0 * s);
+          if (endZ < cz) {
+            addWp(cx + sign * 15.5 * s, cz - 1.5 * s);
+          }
+        }
+        addWp(endX, endZ);
+      } else if (isReturning && Math.hypot(to[0] - cx, to[2] - cz) < 6.5) {
+        addWp(startX, startZ);
+        if (startZ < bridgeZ - 2.0 * s) {
+          const sign = startX >= cx ? 1 : -1;
+          if (startZ < cz) {
+            addWp(cx + sign * 15.5 * s, cz - 1.5 * s);
+          }
+          addWp(cx + sign * 14.5 * s, cz + 11.0 * s);
+        }
+        addWp(bridgeX, bridgeZ);
+        addWp(gateX, gateZ);
+      } else {
+        addWp(startX, startZ);
+        addWp(endX, endZ);
+      }
+    } else {
+      addWp(startX, startZ);
+      addWp(endX, endZ);
+    }
+
+    // Pass 1: Nile Bridge Routing (snap any river-crossing segment to nearest highway bridge deck & ramps)
+    let bridgePass = 0;
+    while (bridgePass < 3 && wpCount + 3 < this._marchWaypoints.length) {
+      let insertedBridge = false;
+      for (let i = 0; i < wpCount - 1; i++) {
+        const p0 = this._marchWaypoints[i];
+        const p1 = this._marchWaypoints[i + 1];
+        const crossing = findWaterCrossing(p0.x, p0.z, p1.x, p1.z);
+        if (!crossing) continue;
+
+        let bestBridge = NILE_HIGHWAY_BRIDGES[0];
+        let bestScore = Infinity;
+        let bestEntryX = bestBridge.x;
+        let bestEntryZ = bestBridge.z;
+        let bestExitX = bestBridge.x;
+        let bestExitZ = bestBridge.z;
+
+        for (let bIdx = 0; bIdx < NILE_HIGHWAY_BRIDGES.length; bIdx++) {
+          const br = NILE_HIGHWAY_BRIDGES[bIdx];
+          // Prefer bridges matching the river fork branch being crossed
+          const branchPenalty =
+            crossing.branch === 'main' && br.z < 720
+              ? 420
+              : crossing.branch === 'delta_west' && br.x > 1640
+                ? 420
+                : crossing.branch === 'delta_east' && br.x < 1560
+                  ? 420
+                  : 0;
+
+          let exX = br.x;
+          let exZ = br.z;
+          let outX = br.x;
+          let outZ = br.z;
+          if (br.orientation === 'ew_road') {
+            const fromWest = p0.x <= br.x;
+            exX = fromWest ? br.x - 32 : br.x + 32;
+            outX = fromWest ? br.x + 32 : br.x - 32;
+          } else {
+            const fromNorth = p0.z <= br.z;
+            exZ = fromNorth ? br.z - 32 : br.z + 32;
+            outZ = fromNorth ? br.z + 32 : br.z - 32;
+          }
+
+          const score =
+            branchPenalty +
+            Math.hypot(p0.x - exX, p0.z - exZ) +
+            Math.hypot(outX - p1.x, outZ - p1.z);
+          if (score < bestScore) {
+            bestScore = score;
+            bestBridge = br;
+            bestEntryX = exX;
+            bestEntryZ = exZ;
+            bestExitX = outX;
+            bestExitZ = outZ;
+          }
+        }
+
+        // Avoid redundant zero-length waypoints if start/end already sits on the bridge ramp
+        let insertAt = i + 1;
+        if (Math.hypot(p0.x - bestEntryX, p0.z - bestEntryZ) > 6) {
+          insertWaypointAt(insertAt++, bestEntryX, bestEntryZ);
+        }
+        insertWaypointAt(insertAt++, bestBridge.x, bestBridge.z);
+        if (Math.hypot(p1.x - bestExitX, p1.z - bestExitZ) > 6) {
+          insertWaypointAt(insertAt++, bestExitX, bestExitZ);
+        }
+        insertedBridge = true;
+        break;
+      }
+      if (!insertedBridge) break;
+      bridgePass++;
+    }
+
+    // Pass 2: Solid Obstacle Avoidance (Citadels, Shrines & The Congress)
+    const originX = from[0];
+    const originZ = from[2];
+    const destX = to[0];
+    const destZ = to[2];
+    const testObstacleClearance = (
+      x0: number,
+      z0: number,
+      x1: number,
+      z1: number,
+      ox: number,
+      oz: number,
+      clearR: number
+    ): { detourX: number; detourZ: number; t: number } | null => {
+      // Never steer around start/end castles or targets themselves
+      if (Math.hypot(ox - originX, oz - originZ) < clearR + 7.5) return null;
+      if (Math.hypot(ox - destX, oz - destZ) < clearR + 7.5) return null;
+      if (Math.hypot(x0 - ox, z0 - oz) < clearR + 1.2 || Math.hypot(x1 - ox, z1 - oz) < clearR + 1.2) {
+        return null;
+      }
+      const sdx = x1 - x0;
+      const sdz = z1 - z0;
+      const lenSq = sdx * sdx + sdz * sdz;
+      if (lenSq < 25) return null;
+      const t = ((ox - x0) * sdx + (oz - z0) * sdz) / lenSq;
+      if (t <= 0.04 || t >= 0.96) return null;
+      const px = x0 + sdx * t;
+      const pz = z0 + sdz * t;
+      const dist = Math.hypot(px - ox, pz - oz);
+      if (dist >= clearR) return null;
+
+      const segLen = Math.sqrt(lenSq);
+      const nx = -sdz / segLen;
+      const nz = sdx / segLen;
+      const pushR = clearR + 3.6;
+
+      const cand1X = THREE.MathUtils.clamp(ox + nx * pushR, 24, 3176);
+      const cand1Z = THREE.MathUtils.clamp(oz + nz * pushR, 24, 3176);
+      const cand2X = THREE.MathUtils.clamp(ox - nx * pushR, 24, 3176);
+      const cand2Z = THREE.MathUtils.clamp(oz - nz * pushR, 24, 3176);
+
+      const d1Water = isPointInWater(cand1X, cand1Z) ? 500 : 0;
+      const d2Water = isPointInWater(cand2X, cand2Z) ? 500 : 0;
+      const d1 = d1Water + Math.hypot(cand1X - px, cand1Z - pz);
+      const d2 = d2Water + Math.hypot(cand2X - px, cand2Z - pz);
+
+      return d1 <= d2 ? { detourX: cand1X, detourZ: cand1Z, t } : { detourX: cand2X, detourZ: cand2Z, t };
+    };
+
+    for (let obsPass = 0; obsPass < 3 && wpCount + 1 < this._marchWaypoints.length; obsPass++) {
+      let insertedDetour = false;
+      for (let i = 0; i < wpCount - 1; i++) {
+        const p0 = this._marchWaypoints[i];
+        const p1 = this._marchWaypoints[i + 1];
+        // Skip obstacle detour while traversing elevated Nile bridge deck
+        if (isPointOnBridge(p0.x, p0.z) && isPointOnBridge(p1.x, p1.z)) continue;
+
+        let bestDetour: { detourX: number; detourZ: number; t: number } | null = null;
+        for (let c = 0; c < this.castlesList.length; c++) {
+          const castle = this.castlesList[c];
+          const hit = testObstacleClearance(
+            p0.x,
+            p0.z,
+            p1.x,
+            p1.z,
+            castle.position[0],
+            castle.position[2],
+            (castle.radius || 12) * 0.92 + 2.4
+          );
+          if (hit && (!bestDetour || hit.t < bestDetour.t)) {
+            bestDetour = hit;
+          }
+        }
+        for (let r = 0; r < RESERVED_PLOTS.length; r++) {
+          const plot = RESERVED_PLOTS[r];
+          const hit = testObstacleClearance(
+            p0.x,
+            p0.z,
+            p1.x,
+            p1.z,
+            plot.position[0],
+            plot.position[2],
+            (plot.radius || 10) + 2.6
+          );
+          if (hit && (!bestDetour || hit.t < bestDetour.t)) {
+            bestDetour = hit;
+          }
+        }
+        if (bestDetour) {
+          insertWaypointAt(i + 1, bestDetour.detourX, bestDetour.detourZ);
+          insertedDetour = true;
+          break;
+        }
+      }
+      if (!insertedDetour) break;
+    }
+
+    this._lastWaypointCount = wpCount;
+
+    // Arc-length evaluation across polyline
+    let totalLen = 0;
+    for (let i = 0; i < wpCount - 1; i++) {
+      totalLen += Math.hypot(
+        this._marchWaypoints[i + 1].x - this._marchWaypoints[i].x,
+        this._marchWaypoints[i + 1].z - this._marchWaypoints[i].z
+      );
+    }
+
+    const sampleAtDist = (d: number): { x: number; z: number; segIdx: number } => {
+      if (totalLen <= 0.001 || wpCount < 2) {
+        return { x: endX, z: endZ, segIdx: 0 };
+      }
+      const clamped = Math.max(0, Math.min(totalLen, d));
+      let acc = 0;
+      for (let i = 0; i < wpCount - 1; i++) {
+        const p0 = this._marchWaypoints[i];
+        const p1 = this._marchWaypoints[i + 1];
+        const segLen = Math.hypot(p1.x - p0.x, p1.z - p0.z);
+        if (acc + segLen >= clamped || i === wpCount - 2) {
+          const localT = segLen > 0.0001 ? Math.max(0, Math.min(1, (clamped - acc) / segLen)) : 0;
+          return {
+            x: p0.x + (p1.x - p0.x) * localT,
+            z: p0.z + (p1.z - p0.z) * localT,
+            segIdx: i,
+          };
+        }
+        acc += segLen;
+      }
+      return { x: endX, z: endZ, segIdx: Math.max(0, wpCount - 2) };
+    };
+
+    const curDist = liveT * totalLen;
+    const pt = sampleAtDist(curDist);
+    let ax = pt.x;
+    let az = pt.z;
+    let dirX = rawDx;
+    let dirZ = rawDz;
+
+    if (inCombatOrGathering) {
+      ax = endX;
+      az = endZ;
+      dirX = to[0] - ax;
+      dirZ = to[2] - az;
+    } else if (totalLen > 0.1) {
+      const lookAhead = sampleAtDist(Math.min(totalLen, curDist + Math.min(3.5, totalLen * 0.08 + 0.5)));
+      const lookBack = sampleAtDist(Math.max(0, curDist - Math.min(1.5, totalLen * 0.04)));
+      const ldx = lookAhead.x - lookBack.x;
+      const ldz = lookAhead.z - lookBack.z;
+      if (Math.hypot(ldx, ldz) > 0.05) {
+        dirX = ldx;
+        dirZ = ldz;
+      } else {
+        const segA = this._marchWaypoints[pt.segIdx];
+        const segB = this._marchWaypoints[Math.min(wpCount - 1, pt.segIdx + 1)];
+        dirX = segB.x - segA.x;
+        dirZ = segB.z - segA.z;
+      }
+    }
+
+    const ay = this.getWalkableGroundHeight(ax, az);
+
+    this._marchSample.x = ax;
+    this._marchSample.y = ay;
+    this._marchSample.z = az;
+    this._marchSample.dirX = dirX;
+    this._marchSample.dirZ = dirZ;
+    this._marchSample.endX = endX;
+    this._marchSample.endZ = endZ;
+    this._marchSample.totalLen = totalLen;
+    this._marchSample.curDist = curDist;
+    this._marchSample.segIdx = pt.segIdx;
+    return this._marchSample;
+  }
+
+  private updatePolylineFromLastRoute(
+    line: THREE.Line,
+    pointPool: THREE.Vector3[],
+    curX: number,
+    curY: number,
+    curZ: number,
+    segIdx: number,
+    endX: number,
+    endZ: number,
+    yOffset = 0.38
+  ) {
+    let ptCount = 0;
+    const maxPts = pointPool.length;
+    pointPool[ptCount++].set(curX, curY + yOffset, curZ);
+
+    const wpTotal = this._lastWaypointCount;
+    for (let i = Math.max(1, segIdx + 1); i < wpTotal && ptCount < maxPts - 1; i++) {
+      const wp = this._marchWaypoints[i];
+      if (Math.hypot(wp.x - curX, wp.z - curZ) < 0.75) continue;
+      pointPool[ptCount++].set(wp.x, this.getWalkableGroundHeight(wp.x, wp.z) + yOffset, wp.z);
+    }
+
+    if (ptCount === 1) {
+      pointPool[ptCount++].set(endX, this.getWalkableGroundHeight(endX, endZ) + yOffset, endZ);
+    }
+
+    line.geometry.setFromPoints(pointPool.slice(0, ptCount));
+    line.computeLineDistances();
+  }
+
+  private applyArmyTroopComposition(troopCounts?: Partial<Record<CombatUnitClass, number>>) {
+    const inf = Math.max(0, troopCounts?.infantry ?? 0);
+    const arc = Math.max(0, troopCounts?.archer ?? 0);
+    const cav = Math.max(0, troopCounts?.cavalry ?? 0);
+    const total = inf + arc + cav;
+    const key = total > 0 ? `${inf}:${arc}:${cav}` : 'default';
+    if (key === this.currentArmyTroopKey) return;
+    this.currentArmyTroopKey = key;
+
+    const slotsCount = this.armyWarriorSprites.length;
+    if (slotsCount === 0) return;
+
+    const assigned: CombatUnitClass[] = new Array(slotsCount).fill('infantry');
+    if (total <= 0) {
+      const defaults: CombatUnitClass[] = [
+        'infantry', 'infantry',
+        'cavalry', 'infantry', 'infantry', 'infantry', 'cavalry',
+        'cavalry', 'infantry', 'archer', 'infantry', 'cavalry',
+        'archer', 'archer', 'archer',
+      ];
+      for (let i = 0; i < slotsCount; i++) assigned[i] = defaults[i % defaults.length];
+    } else {
+      let nCav = Math.round((cav / total) * slotsCount);
+      let nArc = Math.round((arc / total) * slotsCount);
+      let nInf = slotsCount - nCav - nArc;
+      if (cav > 0 && nCav === 0) nCav = 1;
+      if (arc > 0 && nArc === 0) nArc = 1;
+      nInf = slotsCount - nCav - nArc;
+      if (inf > 0 && nInf <= 0) {
+        nInf = 1;
+        if (nCav >= nArc && nCav > 1) nCav--;
+        else if (nArc > 1) nArc--;
+      }
+      if (nInf < 0) {
+        nInf = 0;
+        if (nCav > nArc) nCav = slotsCount - nArc;
+        else nArc = slotsCount - nCav;
+      }
+
+      // Assign Cavalry to outer flank wing slots, Archers to rear ranks, Infantry to vanguard & core
+      const cavOrder = [2, 6, 7, 11, 1, 12, 14, 3, 5, 8, 10, 0, 4, 9, 13];
+      const arcOrder = [12, 13, 14, 8, 9, 10, 7, 11, 3, 5, 4, 2, 6, 1, 0];
+      const used = new Uint8Array(slotsCount);
+      let cRem = nCav;
+      for (const idx of cavOrder) {
+        if (cRem <= 0) break;
+        if (idx < slotsCount && !used[idx]) {
+          assigned[idx] = 'cavalry';
+          used[idx] = 1;
+          cRem--;
+        }
+      }
+      let aRem = nArc;
+      for (const idx of arcOrder) {
+        if (aRem <= 0) break;
+        if (idx < slotsCount && !used[idx]) {
+          assigned[idx] = 'archer';
+          used[idx] = 1;
+          aRem--;
+        }
+      }
+      for (let i = 0; i < slotsCount; i++) {
+        if (!used[i]) assigned[i] = 'infantry';
+      }
+    }
+
+    const cavFactory = this.ensureCavalryGateGuardFactory();
+    const troopFactory = this.ensureTroopUnit3DFactory();
+    for (let i = 0; i < slotsCount; i++) {
+      const item = this.armyWarriorSprites[i];
+      const cls = assigned[i];
+      item.unitClass = cls;
+      const isVanguard = item.isFrontVanguard;
+      item.sprite.visible = false;
+      if (cls === 'cavalry') {
+        if (item.troopRig) {
+          item.warriorGroup.remove(item.troopRig.group);
+          troopFactory.removeInstance(item.troopRig);
+          item.troopRig = null;
+        }
+        if (!item.cavalryRig) {
+          item.cavalryRig = cavFactory.createGuard('my', isVanguard ? 1.18 : 1.06);
+          item.warriorGroup.add(item.cavalryRig.group);
+        }
+      } else {
+        if (item.cavalryRig) {
+          item.warriorGroup.remove(item.cavalryRig.group);
+          cavFactory.removeInstance(item.cavalryRig);
+          item.cavalryRig = null;
+        }
+        if (!item.troopRig || item.troopRig.unitClass !== cls) {
+          if (item.troopRig) {
+            item.warriorGroup.remove(item.troopRig.group);
+            troopFactory.removeInstance(item.troopRig);
+          }
+          item.troopRig = troopFactory.createUnit(cls, 'my', isVanguard ? 1.24 : 1.14);
+          item.warriorGroup.add(item.troopRig.group);
+        }
+      }
+    }
+  }
+
   public setMarchVisual(
     visual: {
       from: [number, number, number];
       to: [number, number, number];
       progress01: number;
       label: string;
+      targetId?: string;
+      phaseStartedAt?: number;
+      phaseDurationMs?: number;
       isReturning?: boolean;
       inCombatOrGathering?: boolean;
       resourceType?: string;
+      troopCounts?: Partial<Record<CombatUnitClass, number>>;
     } | null
   ) {
     if (!this.worldMapBuilt) {
@@ -5346,71 +7751,30 @@ export class WorldMap {
       }
       return;
     }
+    this.applyArmyTroopComposition(visual.troopCounts);
 
-    const t = Math.max(0, Math.min(1, visual.progress01));
-    let ax = THREE.MathUtils.lerp(visual.from[0], visual.to[0], t);
-    let az = THREE.MathUtils.lerp(visual.from[2], visual.to[2], t);
-    let dirDx = visual.to[0] - visual.from[0];
-    let dirDz = visual.to[2] - visual.from[2];
+    const sample = this.computeMarchSample(visual.from, visual.to, visual.progress01, {
+      targetId: visual.targetId,
+      phaseStartedAt: visual.phaseStartedAt,
+      phaseDurationMs: visual.phaseDurationMs,
+      isReturning: visual.isReturning,
+      inCombatOrGathering: visual.inCombatOrGathering,
+      resourceType: visual.resourceType,
+    });
 
-    // Route outgoing/returning marches cleanly through My Castle's South Gatehouse & Oak Drawbridge
-    if (this.myCastleAnchor) {
-      const { x: cx, z: cz, scale: s } = this.myCastleAnchor;
-      const gateStartX = cx;
-      const gateStartZ = cz + 6.2 * s;
-      const bridgeExitX = cx;
-      const bridgeExitZ = cz + 15.6 * s;
-
-      if (!visual.isReturning && Math.hypot(visual.from[0] - cx, visual.from[2] - cz) < 6.5) {
-        if (t <= 0.08) {
-          const localT = t / 0.08;
-          ax = THREE.MathUtils.lerp(gateStartX, bridgeExitX, localT);
-          az = THREE.MathUtils.lerp(gateStartZ, bridgeExitZ, localT);
-          dirDx = bridgeExitX - gateStartX;
-          dirDz = bridgeExitZ - gateStartZ;
-        } else {
-          const mainT = (t - 0.08) / 0.92;
-          ax = THREE.MathUtils.lerp(bridgeExitX, visual.to[0], mainT);
-          az = THREE.MathUtils.lerp(bridgeExitZ, visual.to[2], mainT);
-          dirDx = visual.to[0] - bridgeExitX;
-          dirDz = visual.to[2] - bridgeExitZ;
-        }
-      } else if (visual.isReturning && Math.hypot(visual.to[0] - cx, visual.to[2] - cz) < 6.5) {
-        if (t < 0.92) {
-          const mainT = t / 0.92;
-          ax = THREE.MathUtils.lerp(visual.from[0], bridgeExitX, mainT);
-          az = THREE.MathUtils.lerp(visual.from[2], bridgeExitZ, mainT);
-          dirDx = bridgeExitX - visual.from[0];
-          dirDz = bridgeExitZ - visual.from[2];
-        } else {
-          const localT = (t - 0.92) / 0.08;
-          ax = THREE.MathUtils.lerp(bridgeExitX, gateStartX, localT);
-          az = THREE.MathUtils.lerp(bridgeExitZ, gateStartZ, localT);
-          dirDx = gateStartX - bridgeExitX;
-          dirDz = gateStartZ - bridgeExitZ;
-        }
-      }
-    }
-
-    let ay = this.getGroundHeight(ax, az);
-    if (this.myCastleAnchor) {
-      const { x: cx, y: cy, z: cz, scale: s } = this.myCastleAnchor;
-      const relZ = az - cz;
-      if (Math.abs(ax - cx) < 3.6 * s && relZ >= 4.5 * s && relZ <= 13.8 * s) {
-        const bridgeBlend = THREE.MathUtils.clamp(1 - (relZ - 11.2 * s) / (2.6 * s), 0, 1);
-        ay = THREE.MathUtils.lerp(ay, Math.max(ay, cy + 1.18 * s), bridgeBlend);
-      }
-    }
-
-    this.externalMarchTargetPos.set(ax, ay, az);
-    if (Math.hypot(dirDx, dirDz) > 0.1) {
-      this.externalMarchTargetYaw = Math.atan2(dirDx, dirDz);
+    this.externalMarchTargetPos.set(sample.x, sample.y, sample.z);
+    if (Math.hypot(sample.dirX, sample.dirZ) > 0.05) {
+      this.externalMarchTargetYaw = Math.atan2(sample.dirX, sample.dirZ);
     }
 
     const wasVisible = this.armyGroup.visible;
     this.armyGroup.visible = this.currentSceneMode === 'world';
 
-    if (!this.hasExternalMarchTarget || !wasVisible || this.armyGroup.position.distanceToSquared(this.externalMarchTargetPos) > 900) {
+    if (
+      !this.hasExternalMarchTarget ||
+      !wasVisible ||
+      this.armyGroup.position.distanceToSquared(this.externalMarchTargetPos) > 900
+    ) {
       this.armyGroup.position.copy(this.externalMarchTargetPos);
       this.armyPos.copy(this.externalMarchTargetPos);
       this.armyGroup.rotation.y = this.externalMarchTargetYaw;
@@ -5418,9 +7782,17 @@ export class WorldMap {
     this.hasExternalMarchTarget = true;
 
     this.tacticalLine.visible = this.currentSceneMode === 'world';
-    this._linePts[0].copy(this.armyGroup.position).setY(this.armyGroup.position.y + 0.35);
-    this._linePts[1].set(visual.to[0], this.getGroundHeight(visual.to[0], visual.to[2]) + 0.35, visual.to[2]);
-    this.tacticalLine.geometry.setFromPoints(this._linePts);
+    this.updatePolylineFromLastRoute(
+      this.tacticalLine,
+      this._tacticalLinePointPool,
+      this.armyGroup.position.x,
+      this.armyGroup.position.y,
+      this.armyGroup.position.z,
+      sample.segIdx,
+      sample.endX,
+      sample.endZ,
+      0.38
+    );
   }
 
   private ensureUnitShadowMat(): THREE.MeshBasicMaterial {
@@ -5435,7 +7807,7 @@ export class WorldMap {
     const sCam = this.sunLight.shadow.camera;
 
     // Quantized zoom-aware frustum sizing (prevents shadow edge shimmering while zooming smoothly)
-    const rawHalf = THREE.MathUtils.clamp(84 / Math.max(0.22, camZoom), 78, 224);
+    const rawHalf = THREE.MathUtils.clamp(84 / Math.max(0.22, camZoom), 40, 224);
     const desiredHalf = Math.round(rawHalf / 4) * 4;
     if (Math.abs(desiredHalf - this.currentShadowHalfExtent) >= 4) {
       this.currentShadowHalfExtent = desiredHalf;
@@ -5471,52 +7843,16 @@ export class WorldMap {
     this.sunLight.target.updateMatrixWorld();
   }
 
-  private createAlliedColumnGroup(): { group: THREE.Group; sprites: THREE.Sprite[] } {
+  private createAlliedColumnGroup(): {
+    group: THREE.Group;
+    sprites: Array<{ sprite: THREE.Sprite; unitClass: CombatUnitClass; baseHeight: number }>;
+    cavalryRigs: Array<{ rig: CavalryGateGuardInstance; phase: number }>;
+    troopRigs: Array<{ rig: TroopUnit3DInstance; phase: number }>;
+  } {
     const colGroup = new THREE.Group();
     const goldMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.35, metalness: 0.82 });
     const unitShadowGeo = new THREE.PlaneGeometry(1.25, 1.25);
     const unitShadowMat = this.ensureUnitShadowMat();
-
-    if (!this.alliedWarriorSpriteMatWest || !this.alliedWarriorSpriteMatEast) {
-      const maxAniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
-      const alliedTex = getSharedMagarWarriorDirectionalTextures(4, maxAniso, (readyAspect, readyWest, readyEast) => {
-        this.alliedWarriorAspect = readyAspect;
-        if (this.alliedWarriorSpriteMatWest) {
-          this.alliedWarriorSpriteMatWest.map = readyWest;
-          this.alliedWarriorSpriteMatWest.visible = true;
-          this.alliedWarriorSpriteMatWest.needsUpdate = true;
-        }
-        if (this.alliedWarriorSpriteMatEast) {
-          this.alliedWarriorSpriteMatEast.map = readyEast;
-          this.alliedWarriorSpriteMatEast.visible = true;
-          this.alliedWarriorSpriteMatEast.needsUpdate = true;
-        }
-        for (let i = 0; i < this.alliedWarriorSprites.length; i++) {
-          const sp = this.alliedWarriorSprites[i];
-          const bh = sp.userData?.baseHeight ?? 2.65;
-          sp.scale.set(bh * readyAspect, bh, 1);
-        }
-      });
-      this.alliedWarriorAspect = alliedTex.aspectRatio;
-      this.alliedWarriorSpriteMatWest = new THREE.SpriteMaterial({
-        map: alliedTex.westTexture,
-        color: 0xe0f2fe,
-        transparent: true,
-        alphaTest: 0.05,
-        depthWrite: true,
-        side: THREE.DoubleSide,
-        visible: Boolean(alliedTex.westTexture),
-      });
-      this.alliedWarriorSpriteMatEast = new THREE.SpriteMaterial({
-        map: alliedTex.eastTexture,
-        color: 0xe0f2fe,
-        transparent: true,
-        alphaTest: 0.05,
-        depthWrite: true,
-        side: THREE.DoubleSide,
-        visible: Boolean(alliedTex.eastTexture),
-      });
-    }
 
     // Allied Sky-Blue Ground Facing Ring + Forward Chevron (+Z forward)
     const alliedRing = new THREE.Mesh(
@@ -5548,32 +7884,47 @@ export class WorldMap {
     alliedChevron.position.set(0, 0.13, 2.75);
     colGroup.add(alliedChevron);
 
-    // 6-troop allied Magar Elite formation (Front row z = +1.05 leading with Flag-Bearer, Rear row z = -0.35)
-    const columnSprites: THREE.Sprite[] = [];
+    // 6-troop allied Combined-Arms column (3D Thakuri Cavalry flanks + 3D Magar Infantry + 3D Limbu Archers)
+    const alliedClasses: CombatUnitClass[] = [
+      'cavalry',
+      'infantry',
+      'cavalry',
+      'archer',
+      'archer',
+      'archer',
+    ];
+    const cavFactory = this.ensureCavalryGateGuardFactory();
+    const troopFactory = this.ensureTroopUnit3DFactory();
+    const columnSprites: Array<{ sprite: THREE.Sprite; unitClass: CombatUnitClass; baseHeight: number }> = [];
+    const cavalryRigs: Array<{ rig: CavalryGateGuardInstance; phase: number }> = [];
+    const troopRigs: Array<{ rig: TroopUnit3DInstance; phase: number }> = [];
     for (let i = 0; i < 6; i++) {
       const warrior = new THREE.Group();
       const c = i % 3;
       const r = Math.floor(i / 3);
       const isFrontRow = r === 0;
-      warrior.position.set((c - 1) * 1.15, 0, isFrontRow ? 1.05 : -0.35);
+      const unitClass = alliedClasses[i];
+      warrior.position.set((c - 1) * 1.25, 0, isFrontRow ? 1.05 : -0.45);
       warrior.userData = { idx: i, isWarriorUnit: true };
 
       const shadowDisc = new THREE.Mesh(unitShadowGeo, unitShadowMat);
       shadowDisc.rotation.x = -Math.PI / 2;
-      shadowDisc.position.y = 0.04;
+      shadowDisc.position.y = 0.025;
       warrior.add(shadowDisc);
 
-      const baseHeight = isFrontRow && c === 1 ? 3.05 : 2.65;
-      const wSprite = new THREE.Sprite(this.alliedWarriorSpriteMatWest);
-      wSprite.center.set(0.5, 0);
-      wSprite.position.y = 0.05;
-      wSprite.scale.set(baseHeight * this.alliedWarriorAspect, baseHeight, 1);
-      wSprite.renderOrder = 11;
-      wSprite.frustumCulled = false;
-      wSprite.userData = { baseHeight };
-      warrior.add(wSprite);
-      this.alliedWarriorSprites.push(wSprite);
-      columnSprites.push(wSprite);
+      if (unitClass === 'cavalry') {
+        const cavRig = cavFactory.createGuard('alliance', 1.04);
+        warrior.add(cavRig.group);
+        cavalryRigs.push({ rig: cavRig, phase: i * 1.15 });
+      } else {
+        const tRig = troopFactory.createUnit(
+          unitClass,
+          'alliance',
+          isFrontRow && c === 1 ? 1.24 : 1.12
+        );
+        warrior.add(tRig.group);
+        troopRigs.push({ rig: tRig, phase: i * 0.95 });
+      }
 
       // Front center Flag-Bearer leads the Allied column
       if (isFrontRow && c === 1) {
@@ -5598,7 +7949,7 @@ export class WorldMap {
       colGroup.add(warrior);
     }
 
-    return { group: colGroup, sprites: columnSprites };
+    return { group: colGroup, sprites: columnSprites, cavalryRigs, troopRigs };
   }
 
   public setAlliedRallyColumns(
@@ -5607,7 +7958,13 @@ export class WorldMap {
       from: [number, number, number];
       to: [number, number, number];
       progress01: number;
+      targetId?: string;
+      phaseStartedAt?: number;
+      phaseDurationMs?: number;
+      colIndex?: number;
+      totalCols?: number;
       isReturning?: boolean;
+      inCombatOrGathering?: boolean;
     }>
   ) {
     if (!this.worldMapBuilt) {
@@ -5615,8 +7972,12 @@ export class WorldMap {
       return;
     }
     const activeIds = new Set<string>();
-    for (const col of columns) {
+    const nowMs = Date.now();
+    for (let i = 0; i < columns.length; i++) {
+      const col = columns[i];
       activeIds.add(col.id);
+      const colIndex = col.colIndex ?? i;
+      const totalCols = col.totalCols ?? columns.length;
       let entry = this.alliedRallyColumns.get(col.id);
       if (!entry) {
         const built = this.createAlliedColumnGroup();
@@ -5637,37 +7998,86 @@ export class WorldMap {
           line,
           pts,
           isActive: true,
+          isInCombat: false,
           sprites: built.sprites,
-          facingEast: false,
+          cavalryRigs: built.cavalryRigs,
+          troopRigs: built.troopRigs,
+          from: col.from,
+          to: col.to,
+          progress01: col.progress01,
+          targetId: col.targetId,
+          phaseStartedAt: col.phaseStartedAt,
+          phaseDurationMs: col.phaseDurationMs,
+          colIndex,
+          totalCols,
+          isReturning: Boolean(col.isReturning),
+          inCombatOrGathering: Boolean(col.inCombatOrGathering),
         };
         this.alliedRallyColumns.set(col.id, entry);
+      } else {
+        entry.from = col.from;
+        entry.to = col.to;
+        entry.progress01 = col.progress01;
+        entry.targetId = col.targetId;
+        entry.phaseStartedAt = col.phaseStartedAt;
+        entry.phaseDurationMs = col.phaseDurationMs;
+        entry.colIndex = colIndex;
+        entry.totalCols = totalCols;
+        entry.isReturning = Boolean(col.isReturning);
+        entry.inCombatOrGathering = Boolean(col.inCombatOrGathering);
       }
 
-      const t = Math.max(0, Math.min(1, col.progress01));
-      const ax = THREE.MathUtils.lerp(col.from[0], col.to[0], t);
-      const az = THREE.MathUtils.lerp(col.from[2], col.to[2], t);
-      const ay = this.getGroundHeight(ax, az);
+      const flankAngle = (colIndex - (totalCols - 1) * 0.5) * 0.36;
+      const sample = this.computeMarchSample(col.from, col.to, col.progress01, {
+        targetId: col.targetId,
+        phaseStartedAt: col.phaseStartedAt,
+        phaseDurationMs: col.phaseDurationMs,
+        isReturning: col.isReturning,
+        inCombatOrGathering: col.inCombatOrGathering,
+        flankAngleRad: flankAngle,
+        nowMs,
+      });
 
-      entry.group.position.set(ax, ay, az);
+      const liveT = col.inCombatOrGathering
+        ? 1
+        : col.phaseStartedAt && col.phaseDurationMs
+          ? (nowMs - col.phaseStartedAt) / Math.max(250, col.phaseDurationMs)
+          : col.progress01;
+      entry.isInCombat = Boolean(!col.isReturning && (col.inCombatOrGathering || liveT >= 0.985));
+      entry.group.position.set(sample.x, sample.y, sample.z);
       entry.group.visible = this.currentSceneMode === 'world';
 
-      const dx = col.to[0] - col.from[0];
-      const dz = col.to[2] - col.from[2];
-      if (Math.hypot(dx, dz) > 0.1) {
-        entry.group.rotation.y = Math.atan2(dx, dz);
+      if (Math.hypot(sample.dirX, sample.dirZ) > 0.05) {
+        entry.group.rotation.y = Math.atan2(sample.dirX, sample.dirZ);
       }
 
-      const toY = this.getGroundHeight(col.to[0], col.to[2]);
-      entry.pts[0].set(ax, ay + 0.4, az);
-      entry.pts[1].set(col.to[0], toY + 0.4, col.to[2]);
-      entry.line.geometry.setFromPoints(entry.pts);
-      entry.line.computeLineDistances();
+      this.updatePolylineFromLastRoute(
+        entry.line,
+        this._alliedLinePointPool,
+        sample.x,
+        sample.y,
+        sample.z,
+        sample.segIdx,
+        sample.endX,
+        sample.endZ,
+        0.4
+      );
       entry.line.visible = this.currentSceneMode === 'world';
     }
 
     // Remove inactive allied columns cleanly
     for (const [id, entry] of this.alliedRallyColumns.entries()) {
       if (!activeIds.has(id)) {
+        for (let ci = 0; ci < entry.cavalryRigs.length; ci++) {
+          this.cavalryGateGuardFactory?.removeInstance(entry.cavalryRigs[ci].rig);
+        }
+        for (let ti = 0; ti < entry.troopRigs.length; ti++) {
+          this.troopUnit3DFactory?.removeInstance(entry.troopRigs[ti].rig);
+        }
+        for (let si = 0; si < entry.sprites.length; si++) {
+          const spIdx = this.alliedWarriorSprites.indexOf(entry.sprites[si]);
+          if (spIdx !== -1) this.alliedWarriorSprites.splice(spIdx, 1);
+        }
         this.alliedRallyGroup.remove(entry.group);
         this.alliedRallyGroup.remove(entry.line);
         entry.line.geometry.dispose();
@@ -5895,6 +8305,8 @@ export class WorldMap {
       newBadge.position.set(0, refs.badgeY, 0);
       meshGroup.add(newBadge);
       refs.badgeSprite = newBadge;
+      this.entityTagSprites.set(entity.id, newBadge);
+      this.syncSelectedTagVisibility();
     }
 
     if (silent) return;
@@ -5951,6 +8363,8 @@ export class WorldMap {
       neutralSprite.position.set(0, refs.badgeY, 0);
       meshGroup.add(neutralSprite);
       refs.badgeSprite = neutralSprite;
+      this.entityTagSprites.set(structureId, neutralSprite);
+      this.syncSelectedTagVisibility();
     }
 
     this.spawnShockwave(meshGroup.position, 0x38bdf8, entity.radius * 1.6, 0.7);
@@ -5990,6 +8404,7 @@ export class WorldMap {
         newBadge.position.set(0, ref.badgeY, 0);
         ref.group.add(newBadge);
         ref.badgeSprite = newBadge;
+        this.entityTagSprites.set(castle.id, newBadge);
       }
     }
 
@@ -6014,8 +8429,10 @@ export class WorldMap {
       newBadge.position.set(0, refs.badgeY, 0);
       refs.group.add(newBadge);
       refs.badgeSprite = newBadge;
+      this.entityTagSprites.set(id, newBadge);
     });
 
+    this.syncSelectedTagVisibility();
     this.onCastlesUpdated?.([...this.castlesList]);
   }
 
@@ -6095,8 +8512,20 @@ export class WorldMap {
       this.conquerStructure(entity, meshGroup);
     }
 
+    this.victoryRallyTimer = 2.2;
     this.armyState = 'RETURNING';
-    this.totalMarchDist = this.armyGroup.position.distanceTo(this.armyHomePos);
+    this.armyRouteFrom = [
+      this.armyGroup.position.x,
+      this.armyGroup.position.y,
+      this.armyGroup.position.z,
+    ];
+    this.armyRouteTo = [this.armyHomePos.x, this.armyHomePos.y, this.armyHomePos.z];
+    this.armyRouteDistTraveled = 0;
+    const retSample = this.computeMarchSample(this.armyRouteFrom, this.armyRouteTo, 0, {
+      isReturning: true,
+    });
+    this.armyRouteTotalLen = Math.max(1, retSample.totalLen);
+    this.totalMarchDist = this.armyRouteTotalLen;
   }
 
   private spawnSiegeSmokeBurst(origin: THREE.Vector3, count = 14) {
@@ -6357,15 +8786,42 @@ export class WorldMap {
           emitGateDust = true;
         }
 
+        const worldCamElems = this.cameraController.camera.matrixWorld.elements;
+        const wCamRightX = worldCamElems[0];
+        const wCamRightZ = worldCamElems[2];
+        const wFwdLen = Math.hypot(worldCamElems[8], worldCamElems[10]) || 1;
+        const wCamForwardX = -worldCamElems[8] / wFwdLen;
+        const wCamForwardZ = -worldCamElems[10] / wFwdLen;
+
+        for (let i = 0; i < this.castleCavalryGateGuards.length; i++) {
+          const cg = this.castleCavalryGateGuards[i];
+          updateCavalryGateGuardRig(cg.rig, elapsed, cg.phase, delta);
+        }
+
+        for (let i = 0; i < this.castleStationaryGarrison.length; i++) {
+          const sg = this.castleStationaryGarrison[i];
+          updateTroopUnit3DRig(sg.troopRig, elapsed, sg.phase, delta, 'idle');
+        }
+
         for (let i = 0; i < this.worldGatePatrolGuards.length; i++) {
           const g = this.worldGatePatrolGuards[i];
           g.progress = (g.progress + delta * g.speed) % 1;
           this.sampleCastleWaypoint(g.waypoints, g.progress, g.group);
-          const stride = Math.sin(elapsed * 8.8 + g.phase) * 0.48;
-          g.leftLeg.rotation.x = stride;
-          g.rightLeg.rotation.x = -stride;
-          g.leftArm.rotation.x = -stride * 0.65;
-          g.rightArm.rotation.x = stride * 0.65;
+          const guardPool = this.courtyardWorldUnitPools[g.unitClass];
+          if (guardPool) {
+            const rotY = g.group.rotation.y;
+            const gDir = resolveCameraRelativeDirection8(
+              Math.sin(rotY),
+              Math.cos(rotY),
+              wCamForwardX,
+              wCamForwardZ,
+              wCamRightX,
+              wCamRightZ
+            );
+            const walkFps = g.unitClass === 'cavalry' ? 10.5 : 9.5;
+            const mat = guardPool.getMaterial('walk', gDir, elapsed * walkFps + g.phase);
+            if (mat) g.sprite.material = mat;
+          }
           if (g.banner) {
             g.banner.rotation.z = Math.sin(elapsed * 6.4 + g.phase) * 0.18;
           }
@@ -6406,11 +8862,30 @@ export class WorldMap {
               this.sampleCastleWaypoint(this.worldTrainSquad.waypoints, this.worldTrainSquad.progress, sld.group);
               sld.group.position.x += sld.offsetX;
               sld.group.position.z += sld.offsetZ;
-              const stride = Math.sin(elapsed * 10.2 + sld.phase) * 0.55;
-              sld.leftLeg.rotation.x = stride;
-              sld.rightLeg.rotation.x = -stride;
-              sld.leftArm.rotation.x = -stride * 0.65;
-              sld.rightArm.rotation.x = stride * 0.65;
+              sld.group.position.y = this.getWalkableGroundHeight(
+                sld.group.position.x,
+                sld.group.position.z
+              );
+              if (sld.cavalryRig) {
+                updateCavalryGateGuardRig(sld.cavalryRig, elapsed, sld.phase, delta, 'walk');
+              } else if (sld.troopRig) {
+                updateTroopUnit3DRig(sld.troopRig, elapsed, sld.phase, delta, 'walk');
+              } else if (sld.sprite) {
+                const sldPool = this.courtyardWorldUnitPools[sld.unitClass];
+                if (sldPool) {
+                  const rotY = sld.group.rotation.y;
+                  const sDir = resolveCameraRelativeDirection8(
+                    Math.sin(rotY),
+                    Math.cos(rotY),
+                    wCamForwardX,
+                    wCamForwardZ,
+                    wCamRightX,
+                    wCamRightZ
+                  );
+                  const mat = sldPool.getMaterial('walk', sDir, elapsed * 10.5 + sld.phase);
+                  if (mat) sld.sprite.material = mat;
+                }
+              }
               if (sld.banner) {
                 sld.banner.rotation.z = Math.sin(elapsed * 6.8 + sld.phase) * 0.22;
               }
@@ -6528,86 +9003,10 @@ export class WorldMap {
       const camRightZ = camMatrixElems[2];
 
       if (isWorldVisible) {
-      // 1. Monsters idle breathing, dynamic East-West camera-relative facing, contact shadow & aura chevron
-      this.monsterMeshesMap.forEach((mGroup, id) => {
-        const ent = this.entitiesMap.get(id);
-        if (!ent || ent.isDefeated) return;
-        const seed = (ent.position[0] * 0.08 + ent.position[2] * 0.05) % 10;
-        const breath = Math.sin(elapsed * 2.2 + seed);
-
-        const mUd = mGroup.userData;
-        if (mUd && mUd.monsterSprite && mUd.spriteEntry) {
-          let monsterYaw = typeof mUd.facingYaw === 'number' ? mUd.facingYaw : 0;
-          if (this.armyGroup.visible) {
-            const distSq =
-              (this.armyGroup.position.x - mGroup.position.x) ** 2 +
-              (this.armyGroup.position.z - mGroup.position.z) ** 2;
-            if (distSq < 400) {
-              monsterYaw = Math.atan2(
-                this.armyGroup.position.x - mGroup.position.x,
-                this.armyGroup.position.z - mGroup.position.z
-              );
-              if (mUd.auraDirGroup) {
-                mUd.auraDirGroup.rotation.y = monsterYaw;
-              }
-            } else if (mUd.auraDirGroup && Math.abs(mUd.auraDirGroup.rotation.y - monsterYaw) > 0.01) {
-              mUd.auraDirGroup.rotation.y = monsterYaw;
-            }
-          }
-          const mDotRight = Math.sin(monsterYaw) * camRightX + Math.cos(monsterYaw) * camRightZ;
-          let nextEast = Boolean(mUd.facingEast);
-          if (mDotRight > 0.06) nextEast = true;
-          else if (mDotRight < -0.06) nextEast = false;
-          if (nextEast !== mUd.facingEast) {
-            mUd.facingEast = nextEast;
-            mUd.monsterSprite.material = nextEast ? mUd.spriteEntry.matEast : mUd.spriteEntry.matWest;
-          }
-        }
-
-        const children = mGroup.children;
-        for (let i = 0; i < children.length; i++) {
-          const child = children[i];
-          const ud = child.userData;
-          if (!ud) continue;
-          if (ud.belowTagDist) {
-            child.position.set(sinYaw * ud.belowTagDist, ud.belowTagY ?? 0.25, cosYaw * ud.belowTagDist);
-          } else if (ud.isMonsterBodyRoot) {
-            // Planted-feet idle pose: gentle vertical breathing only, zero lateral sway or hover drift
-            child.scale.set(
-              1.0 - breath * 0.012,
-              1.0 + breath * 0.022,
-              1.0
-            );
-            child.position.set(0, ud.baseY ?? 0, 0);
-          } else if (ud.isContactShadow) {
-            const sPulse = 1.0 - breath * 0.025;
-            child.scale.set(sPulse, sPulse, 1);
-          } else if (ud.isDirectionalMonsterShadow) {
-            const sPulse = 1.0 - breath * 0.02;
-            const spriteH = typeof ud.spriteHeight === 'number' ? ud.spriteHeight : 5.0;
-            const shift = spriteH * 0.16 * shadowState.contactOffsetFactor;
-            child.position.set(
-              shadowState.fallDirX * shift,
-              0.07,
-              shadowState.fallDirZ * shift
-            );
-            child.rotation.y = shadowState.shadowYaw;
-            child.scale.set(sPulse * 0.92, sPulse * shadowState.elongation * 1.15, 1);
-          } else if (ud.isMonsterFacingRing) {
-            const rCh = child.children;
-            for (let ri = 0; ri < rCh.length; ri++) {
-              const rChild = rCh[ri];
-              if (rChild.userData?.isMonsterAuraRing) {
-                const pulse = 1.0 + breath * 0.035;
-                rChild.scale.set(pulse, pulse, 1);
-              } else if (rChild.userData?.isBossAuraRing) {
-                const pulse = 1.0 + breath * 0.045;
-                rChild.scale.set(pulse, pulse, 1);
-              }
-            }
-          }
-        }
-      });
+      // 1. Territorial Monster Patrol, Detection, Chase, Counter-Attack & Return AI
+      this.updateMonstersAndAI(delta, elapsed, shadowState, camRightX, camRightZ, sinYaw, cosYaw);
+      // 1b. Autonomous Defensive Towers & Conquered Shrines Auto-Attack
+      this.updateDefensiveStructures(delta);
 
       // 2. Resources animations via flat typed caches (zero nested child scans)
       for (let i = 0; i < this.animResBelowTags.length; i++) {
@@ -6837,30 +9236,86 @@ export class WorldMap {
         }
       }
 
-      // 4. Animate visible Allied Rally Columns + dynamic East-West directional sprite swap
+      // 4. Animate visible Allied Rally Columns + 4-way camera-relative Magar Infantry sprites
+      const camFwdLen = Math.hypot(camMatrixElems[8], camMatrixElems[10]) || 1;
+      const camForwardX = -camMatrixElems[8] / camFwdLen;
+      const camForwardZ = -camMatrixElems[10] / camFwdLen;
+
       if (this.alliedRallyColumns.size > 0 && this.alliedRallyGroup.visible) {
+        const nowMs = Date.now();
         this.alliedRallyColumns.forEach((entry) => {
           if (!entry.group.visible) return;
-          const colRotY = entry.group.rotation.y;
-          const colDotRight = Math.sin(colRotY) * camRightX + Math.cos(colRotY) * camRightZ;
-          let colEast = entry.facingEast;
-          if (colDotRight > 0.06) colEast = true;
-          else if (colDotRight < -0.06) colEast = false;
-          if (colEast !== entry.facingEast && this.alliedWarriorSpriteMatEast && this.alliedWarriorSpriteMatWest) {
-            entry.facingEast = colEast;
-            const targetMat = colEast ? this.alliedWarriorSpriteMatEast : this.alliedWarriorSpriteMatWest;
-            for (let si = 0; si < entry.sprites.length; si++) {
-              entry.sprites[si].material = targetMat;
+
+          // Smooth 60fps allied rally march interpolation
+          if (!entry.inCombatOrGathering && entry.phaseStartedAt && entry.phaseDurationMs) {
+            const flankAngle = (entry.colIndex - (entry.totalCols - 1) * 0.5) * 0.36;
+            const sample = this.computeMarchSample(entry.from, entry.to, entry.progress01, {
+              targetId: entry.targetId,
+              phaseStartedAt: entry.phaseStartedAt,
+              phaseDurationMs: entry.phaseDurationMs,
+              isReturning: entry.isReturning,
+              inCombatOrGathering: entry.inCombatOrGathering,
+              flankAngleRad: flankAngle,
+              nowMs,
+            });
+            entry.group.position.set(sample.x, sample.y, sample.z);
+            if (Math.hypot(sample.dirX, sample.dirZ) > 0.05) {
+              const targetYaw = Math.atan2(sample.dirX, sample.dirZ);
+              let diff = targetYaw - entry.group.rotation.y;
+              while (diff > Math.PI) diff -= Math.PI * 2;
+              while (diff < -Math.PI) diff += Math.PI * 2;
+              entry.group.rotation.y += diff * Math.min(1, delta * 11.0);
             }
+            this.updatePolylineFromLastRoute(
+              entry.line,
+              this._alliedLinePointPool,
+              sample.x,
+              sample.y,
+              sample.z,
+              sample.segIdx,
+              sample.endX,
+              sample.endZ,
+              0.4
+            );
+            const liveT = (nowMs - entry.phaseStartedAt) / Math.max(250, entry.phaseDurationMs);
+            entry.isInCombat = Boolean(!entry.isReturning && liveT >= 0.985);
           }
 
+          const colRotY = entry.group.rotation.y;
+          const colDir = resolveCameraRelativeDirection8(
+            Math.sin(colRotY),
+            Math.cos(colRotY),
+            camForwardX,
+            camForwardZ,
+            camRightX,
+            camRightZ
+          );
+          const colState: UnitAnimState = entry.isInCombat ? 'attack' : 'walk';
+          const colTroopMode: TroopAnimMode = entry.isInCombat ? 'attack' : 'walk';
+          for (let ti = 0; ti < entry.troopRigs.length; ti++) {
+            const tr = entry.troopRigs[ti];
+            updateTroopUnit3DRig(tr.rig, elapsed, tr.phase, delta, colTroopMode);
+          }
+          for (let ci = 0; ci < entry.cavalryRigs.length; ci++) {
+            const cr = entry.cavalryRigs[ci];
+            updateCavalryGateGuardRig(cr.rig, elapsed, cr.phase, delta, colState);
+          }
+
+          const cosCol = Math.cos(colRotY);
+          const sinCol = Math.sin(colRotY);
+          const colBaseY = entry.group.position.y;
           const ch = entry.group.children;
           for (let ci = 0; ci < ch.length; ci++) {
             const child = ch[ci];
             if (child.userData?.idx !== undefined) {
-              const idx = child.userData.idx;
-              child.position.y = Math.abs(Math.sin(elapsed * 14 + idx * 0.6)) * 0.18;
-              child.rotation.z = Math.sin(elapsed * 14 + idx * 0.6) * 0.045;
+              const wx = entry.group.position.x + child.position.x * cosCol + child.position.z * sinCol;
+              const wz = entry.group.position.z - child.position.x * sinCol + child.position.z * cosCol;
+              child.position.y = THREE.MathUtils.clamp(
+                this.getWalkableGroundHeight(wx, wz) - colBaseY,
+                -2.8,
+                2.8
+              );
+              child.rotation.z = 0;
               const uCh = child.children;
               for (let ui = 0; ui < uCh.length; ui++) {
                 if (uCh[ui].userData?.isArmyBanner) {
@@ -6873,46 +9328,81 @@ export class WorldMap {
       }
 
       // 4b. Army marching and interaction loop (App simulation visual OR legacy fallback)
+      if (this.armyGroup) {
+        this._prevArmyPos.copy(this.armyGroup.position);
+      }
       if (this.externalMarchVisual && this.armyGroup) {
+        // Compute live 60fps target sample every frame so army glides smoothly without 250ms lurches
+        const liveSample = this.computeMarchSample(
+          this.externalMarchVisual.from,
+          this.externalMarchVisual.to,
+          this.externalMarchVisual.progress01,
+          {
+            targetId: this.externalMarchVisual.targetId,
+            phaseStartedAt: this.externalMarchVisual.phaseStartedAt,
+            phaseDurationMs: this.externalMarchVisual.phaseDurationMs,
+            isReturning: this.externalMarchVisual.isReturning,
+            inCombatOrGathering: this.externalMarchVisual.inCombatOrGathering,
+            resourceType: this.externalMarchVisual.resourceType,
+          }
+        );
+        this.externalMarchTargetPos.set(liveSample.x, liveSample.y, liveSample.z);
+        if (Math.hypot(liveSample.dirX, liveSample.dirZ) > 0.05) {
+          this.externalMarchTargetYaw = Math.atan2(liveSample.dirX, liveSample.dirZ);
+        }
+
         if (this.hasExternalMarchTarget) {
-          this.armyGroup.position.x = THREE.MathUtils.damp(this.armyGroup.position.x, this.externalMarchTargetPos.x, 6.8, delta);
-          this.armyGroup.position.y = THREE.MathUtils.damp(this.armyGroup.position.y, this.externalMarchTargetPos.y, 8.0, delta);
-          this.armyGroup.position.z = THREE.MathUtils.damp(this.armyGroup.position.z, this.externalMarchTargetPos.z, 6.8, delta);
+          if (this.armyGroup.position.distanceToSquared(this.externalMarchTargetPos) > 625) {
+            this.armyGroup.position.copy(this.externalMarchTargetPos);
+          } else {
+            this.armyGroup.position.x = THREE.MathUtils.damp(
+              this.armyGroup.position.x,
+              this.externalMarchTargetPos.x,
+              22.0,
+              delta
+            );
+            this.armyGroup.position.y = THREE.MathUtils.damp(
+              this.armyGroup.position.y,
+              this.externalMarchTargetPos.y,
+              18.0,
+              delta
+            );
+            this.armyGroup.position.z = THREE.MathUtils.damp(
+              this.armyGroup.position.z,
+              this.externalMarchTargetPos.z,
+              22.0,
+              delta
+            );
+          }
           this.armyPos.copy(this.armyGroup.position);
 
           // Shortest-angle smooth yaw damping
           let yawDiff = this.externalMarchTargetYaw - this.armyGroup.rotation.y;
           while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
           while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
-          this.armyGroup.rotation.y += yawDiff * Math.min(1, delta * 9.0);
+          this.armyGroup.rotation.y += yawDiff * Math.min(1, delta * 12.0);
 
           if (this.tacticalLine.visible) {
-            this._linePts[0].set(this.armyGroup.position.x, this.armyGroup.position.y + 0.35, this.armyGroup.position.z);
-            this.tacticalLine.geometry.setFromPoints(this._linePts);
+            this.updatePolylineFromLastRoute(
+              this.tacticalLine,
+              this._tacticalLinePointPool,
+              this.armyGroup.position.x,
+              this.armyGroup.position.y,
+              this.armyGroup.position.z,
+              liveSample.segIdx,
+              liveSample.endX,
+              liveSample.endZ,
+              0.38
+            );
           }
         }
 
         const curPos = this.armyGroup.position;
         if (!this.externalMarchVisual.inCombatOrGathering) {
           this.dustTimer += delta;
-          if (this.dustTimer >= 0.14) {
+          if (this.dustTimer >= 0.16) {
             this.dustTimer = 0;
             this.spawnMarchingDustPuff(curPos);
-          }
-          const aCh = this.armyGroup.children;
-          for (let ci = 0; ci < aCh.length; ci++) {
-            const child = aCh[ci];
-            if (child.userData?.idx !== undefined) {
-              const idx = child.userData.idx;
-              child.position.y = Math.abs(Math.sin(elapsed * 14 + idx * 0.55)) * 0.18;
-              child.rotation.z = Math.sin(elapsed * 14 + idx * 0.55) * 0.045;
-              const uCh = child.children;
-              for (let ui = 0; ui < uCh.length; ui++) {
-                if (uCh[ui].userData?.isArmyBanner) {
-                  uCh[ui].rotation.y = Math.sin(elapsed * 6.0) * 0.22;
-                }
-              }
-            }
           }
         } else {
           this.externalMiningTimer += delta;
@@ -6924,7 +9414,7 @@ export class WorldMap {
               this.externalMarchVisual.to[2]
             );
             this.spawnDebrisChips(this._tempDest, this.externalMarchVisual.resourceType || 'stone');
-            if (this.externalMarchVisual.resourceType === 'crystal') {
+            if (this.externalMarchVisual.resourceType === 'crystal' || this.externalMarchVisual.resourceType === 'gold') {
               this.spawnImpactSparks(this._tempDest);
             }
           }
@@ -6932,31 +9422,111 @@ export class WorldMap {
       } else if (this.armyGroup && this.armyState !== 'IDLE') {
         const curPos = this.armyGroup.position;
 
-        if (this.armyState === 'ATTACKING' || this.armyState === 'GATHERING') {
+        if (this.armyState === 'PATROL') {
+          const marchSpeed = 22.0;
+          this.armyRouteDistTraveled = Math.min(
+            this.armyRouteTotalLen,
+            this.armyRouteDistTraveled + delta * marchSpeed
+          );
+          const progress = THREE.MathUtils.clamp(
+            this.armyRouteDistTraveled / Math.max(1, this.armyRouteTotalLen),
+            0,
+            1
+          );
+          const sample = this.computeMarchSample(this.armyRouteFrom, this.armyRouteTo, progress, {});
+          curPos.set(sample.x, sample.y, sample.z);
+          this.armyPos.copy(curPos);
+          if (Math.hypot(sample.dirX, sample.dirZ) > 0.05) {
+            const targetYaw = Math.atan2(sample.dirX, sample.dirZ);
+            let diff = targetYaw - this.armyGroup.rotation.y;
+            while (diff > Math.PI) diff -= Math.PI * 2;
+            while (diff < -Math.PI) diff += Math.PI * 2;
+            this.armyGroup.rotation.y += diff * Math.min(1, delta * 12.0);
+          }
+
+          if (progress < 0.995) {
+            this.tacticalLine.visible = this.currentSceneMode === 'world';
+            this.updatePolylineFromLastRoute(
+              this.tacticalLine,
+              this._tacticalLinePointPool,
+              curPos.x,
+              curPos.y,
+              curPos.z,
+              sample.segIdx,
+              sample.endX,
+              sample.endZ,
+              0.38
+            );
+            this.dustTimer += delta;
+            if (this.dustTimer >= 0.14) {
+              this.dustTimer = 0;
+              this.spawnMarchingDustPuff(curPos);
+            }
+            const remDist = Math.max(0, this.armyRouteTotalLen - this.armyRouteDistTraveled);
+            this.onArmyStatusUpdate?.(
+              `Vanguard marching to [${Math.round(this.armyRouteTo[0])}, ${Math.round(this.armyRouteTo[2])}]...`,
+              Math.round(progress * 100),
+              `${Math.ceil(remDist / marchSpeed)}s`,
+              [curPos.x, curPos.y, curPos.z]
+            );
+          } else {
+            this.tacticalLine.visible = false;
+            this.onArmyStatusUpdate?.(
+              `Vanguard stationed at [${Math.round(curPos.x)}, ${Math.round(curPos.z)}].`,
+              100,
+              'Stationed',
+              [curPos.x, curPos.y, curPos.z]
+            );
+          }
+        } else if (this.armyState === 'ATTACKING' || this.armyState === 'GATHERING') {
           if (this.activeTarget) {
             this._tempDest.set(
               this.activeTarget.position[0],
               this.activeTarget.position[1],
               this.activeTarget.position[2]
             );
-            const dist = curPos.distanceTo(this._tempDest);
+            const marchSpeed = this.armyState === 'GATHERING' ? 24.0 : 20.0;
+            const remainingRouteDist = Math.max(0, this.armyRouteTotalLen - this.armyRouteDistTraveled);
+            const arrived = remainingRouteDist <= 0.35;
 
-            this.tacticalLine.visible = true;
-            this._linePts[0].set(curPos.x, curPos.y + 0.3, curPos.z);
-            this._linePts[1].set(this._tempDest.x, this._tempDest.y + 0.3, this._tempDest.z);
-            this.tacticalLine.geometry.setFromPoints(this._linePts);
+            if (!arrived) {
+              this.armyRouteDistTraveled = Math.min(
+                this.armyRouteTotalLen,
+                this.armyRouteDistTraveled + delta * marchSpeed
+              );
+              const progress = THREE.MathUtils.clamp(
+                this.armyRouteDistTraveled / Math.max(1, this.armyRouteTotalLen),
+                0,
+                1
+              );
+              const sample = this.computeMarchSample(this.armyRouteFrom, this.armyRouteTo, progress, {
+                targetId: this.activeTarget.id,
+                resourceType:
+                  this.armyState === 'GATHERING'
+                    ? this.activeTarget.resourceType || this.activeTarget.subtype
+                    : undefined,
+              });
+              curPos.set(sample.x, sample.y, sample.z);
+              if (Math.hypot(sample.dirX, sample.dirZ) > 0.05) {
+                const targetYaw = Math.atan2(sample.dirX, sample.dirZ);
+                let diff = targetYaw - this.armyGroup.rotation.y;
+                while (diff > Math.PI) diff -= Math.PI * 2;
+                while (diff < -Math.PI) diff += Math.PI * 2;
+                this.armyGroup.rotation.y += diff * Math.min(1, delta * 12.0);
+              }
 
-            const engageDist =
-              this.armyState === 'ATTACKING'
-                ? Math.max(3.5, (this.activeTarget.radius || 4) + 3.8)
-                : 2.2;
-
-            if (dist > engageDist) {
-              this._tempDir.subVectors(this._tempDest, curPos).normalize();
-              const marchSpeed = this.armyState === 'GATHERING' ? 24.0 : 20.0;
-              curPos.addScaledVector(this._tempDir, delta * marchSpeed);
-              curPos.y = this.getGroundHeight(curPos.x, curPos.z);
-              this.armyGroup.rotation.y = Math.atan2(this._tempDir.x, this._tempDir.z);
+              this.tacticalLine.visible = this.currentSceneMode === 'world';
+              this.updatePolylineFromLastRoute(
+                this.tacticalLine,
+                this._tacticalLinePointPool,
+                curPos.x,
+                curPos.y,
+                curPos.z,
+                sample.segIdx,
+                sample.endX,
+                sample.endZ,
+                0.38
+              );
 
               this.dustTimer += delta;
               if (this.dustTimer >= 0.12) {
@@ -6968,9 +9538,8 @@ export class WorldMap {
               for (let ci = 0; ci < aCh.length; ci++) {
                 const child = aCh[ci];
                 if (child.userData?.idx !== undefined) {
-                  const idx = child.userData.idx;
-                  child.position.y = Math.abs(Math.sin(elapsed * 14 + idx * 0.55)) * 0.18;
-                  child.rotation.z = Math.sin(elapsed * 14 + idx * 0.55) * 0.045;
+                  child.position.y = 0;
+                  child.rotation.z = 0;
                   const uCh = child.children;
                   for (let ui = 0; ui < uCh.length; ui++) {
                     if (uCh[ui].userData?.isArmyBanner) {
@@ -6980,12 +9549,18 @@ export class WorldMap {
                 }
               }
 
-              const walked = Math.max(0, this.totalMarchDist - dist);
-              const pct = Math.min(48, Math.round((walked / Math.max(1, this.totalMarchDist)) * 48));
+              const pct = Math.min(48, Math.round(progress * 48));
+              const remDist = Math.max(0, this.armyRouteTotalLen - this.armyRouteDistTraveled);
               this.armyPos.copy(curPos);
-              this.onArmyStatusUpdate?.(`Vanguard marching to ${this.activeTarget.name}...`, pct, `${Math.round(dist / marchSpeed)}s`, [curPos.x, curPos.y, curPos.z]);
+              this.onArmyStatusUpdate?.(`Vanguard marching to ${this.activeTarget.name}...`, pct, `${Math.ceil(remDist / marchSpeed)}s`, [curPos.x, curPos.y, curPos.z]);
             } else {
               this.armyPos.copy(curPos);
+              this.tacticalLine.visible = false;
+              const faceDx = this._tempDest.x - curPos.x;
+              const faceDz = this._tempDest.z - curPos.z;
+              if (Math.hypot(faceDx, faceDz) > 0.1) {
+                this.armyGroup.rotation.y = Math.atan2(faceDx, faceDz);
+              }
               if (this.armyState === 'ATTACKING') {
                 this.combatTimer += delta;
                 if (this.combatTimer >= 0.85) {
@@ -7052,25 +9627,58 @@ export class WorldMap {
 
                   this.onHarvestReward?.(resType, yieldAmt);
                   this.armyState = 'RETURNING';
-                  this.totalMarchDist = this.armyGroup.position.distanceTo(this.armyHomePos);
+                  this.armyRouteFrom = [curPos.x, curPos.y, curPos.z];
+                  this.armyRouteTo = [this.armyHomePos.x, this.armyHomePos.y, this.armyHomePos.z];
+                  this.armyRouteDistTraveled = 0;
+                  const retSample = this.computeMarchSample(this.armyRouteFrom, this.armyRouteTo, 0, {
+                    isReturning: true,
+                  });
+                  this.armyRouteTotalLen = Math.max(1, retSample.totalLen);
+                  this.totalMarchDist = this.armyRouteTotalLen;
                   this.onArmyStatusUpdate?.(`Harvested +${yieldAmt} ${resType.toUpperCase()}! Returning to Vanguard Castle...`, 95, 'Returning', [curPos.x, curPos.y, curPos.z]);
                 }
               }
             }
           }
         } else if (this.armyState === 'RETURNING') {
-          const distHome = curPos.distanceTo(this.armyHomePos);
-          this.tacticalLine.visible = true;
-          this._linePts[0].set(curPos.x, curPos.y + 0.3, curPos.z);
-          this._linePts[1].set(this.armyHomePos.x, this.armyHomePos.y + 0.3, this.armyHomePos.z);
-          this.tacticalLine.geometry.setFromPoints(this._linePts);
+          const retSpeed = 24.0;
+          const remHome = Math.max(0, this.armyRouteTotalLen - this.armyRouteDistTraveled);
 
-          if (distHome > 2.0) {
-            this._tempDir.subVectors(this.armyHomePos, curPos).normalize();
-            curPos.addScaledVector(this._tempDir, delta * 24.0);
-            curPos.y = this.getGroundHeight(curPos.x, curPos.z);
-            this.armyGroup.rotation.y = Math.atan2(this._tempDir.x, this._tempDir.z);
+          if (remHome > 0.4) {
+            this.armyRouteDistTraveled = Math.min(
+              this.armyRouteTotalLen,
+              this.armyRouteDistTraveled + delta * retSpeed
+            );
+            const progress = THREE.MathUtils.clamp(
+              this.armyRouteDistTraveled / Math.max(1, this.armyRouteTotalLen),
+              0,
+              1
+            );
+            const sample = this.computeMarchSample(this.armyRouteFrom, this.armyRouteTo, progress, {
+              isReturning: true,
+            });
+            curPos.set(sample.x, sample.y, sample.z);
+            if (Math.hypot(sample.dirX, sample.dirZ) > 0.05) {
+              const targetYaw = Math.atan2(sample.dirX, sample.dirZ);
+              let diff = targetYaw - this.armyGroup.rotation.y;
+              while (diff > Math.PI) diff -= Math.PI * 2;
+              while (diff < -Math.PI) diff += Math.PI * 2;
+              this.armyGroup.rotation.y += diff * Math.min(1, delta * 12.0);
+            }
             this.armyPos.copy(curPos);
+
+            this.tacticalLine.visible = this.currentSceneMode === 'world';
+            this.updatePolylineFromLastRoute(
+              this.tacticalLine,
+              this._tacticalLinePointPool,
+              curPos.x,
+              curPos.y,
+              curPos.z,
+              sample.segIdx,
+              sample.endX,
+              sample.endZ,
+              0.38
+            );
 
             this.dustTimer += delta;
             if (this.dustTimer >= 0.12) {
@@ -7082,9 +9690,8 @@ export class WorldMap {
             for (let ci = 0; ci < aCh.length; ci++) {
               const child = aCh[ci];
               if (child.userData?.idx !== undefined) {
-                const idx = child.userData.idx;
-                child.position.y = Math.abs(Math.sin(elapsed * 14 + idx * 0.55)) * 0.18;
-                child.rotation.z = Math.sin(elapsed * 14 + idx * 0.55) * 0.045;
+                child.position.y = 0;
+                child.rotation.z = 0;
                 const uCh = child.children;
                 for (let ui = 0; ui < uCh.length; ui++) {
                   if (uCh[ui].userData?.isArmyBanner) {
@@ -7094,9 +9701,9 @@ export class WorldMap {
               }
             }
 
-            const walkedHome = Math.max(0, this.totalMarchDist - distHome);
-            const retPct = 50 + Math.min(48, Math.round((walkedHome / this.totalMarchDist) * 48));
-            this.onArmyStatusUpdate?.('Vanguard returning to Fortress...', retPct, `${Math.round(distHome / 24)}s`, [curPos.x, curPos.y, curPos.z]);
+            const retPct = 50 + Math.min(48, Math.round(progress * 48));
+            const remDist = Math.max(0, this.armyRouteTotalLen - this.armyRouteDistTraveled);
+            this.onArmyStatusUpdate?.('Vanguard returning to Fortress...', retPct, `${Math.ceil(remDist / retSpeed)}s`, [curPos.x, curPos.y, curPos.z]);
           } else {
             curPos.copy(this.armyHomePos);
             this.armyPos.copy(this.armyHomePos);
@@ -7109,23 +9716,126 @@ export class WorldMap {
         }
       }
 
-      // 4c. Sync Player Army East-West Sprite Facing relative to Camera Right (same-frame update)
+      if (this.victoryRallyTimer > 0) {
+        this.victoryRallyTimer = Math.max(0, this.victoryRallyTimer - delta);
+      }
+
+      // 4c. Sync Player Army 4-Direction Animated Magar Infantry Sprites + Grounding + Speed-Locked Cadence
       if (this.armyGroup && this.armyGroup.visible) {
+        const moveDist = Math.hypot(
+          this.armyGroup.position.x - this._prevArmyPos.x,
+          this.armyGroup.position.z - this._prevArmyPos.z
+        );
+        const instSpeed = moveDist / Math.max(0.004, delta);
+        this.armyMoveSpeed = THREE.MathUtils.damp(this.armyMoveSpeed, instSpeed, 12.0, delta);
+
         const armyRotY = this.armyGroup.rotation.y;
-        const armyDotRight = Math.sin(armyRotY) * camRightX + Math.cos(armyRotY) * camRightZ;
+        const cosArmy = Math.cos(armyRotY);
+        const sinArmy = Math.sin(armyRotY);
+        const armyBaseY = this.armyGroup.position.y;
+
+        // Per-soldier terrain-conforming Y height & gently waving flag banner
+        const aCh = this.armyGroup.children;
+        for (let ci = 0; ci < aCh.length; ci++) {
+          const child = aCh[ci];
+          if (child.userData?.idx !== undefined || child === this.armyHeroGroup) {
+            const wx = this.armyGroup.position.x + child.position.x * cosArmy + child.position.z * sinArmy;
+            const wz = this.armyGroup.position.z - child.position.x * sinArmy + child.position.z * cosArmy;
+            child.position.y = THREE.MathUtils.clamp(
+              this.getWalkableGroundHeight(wx, wz) - armyBaseY,
+              -2.8,
+              2.8
+            );
+            child.rotation.z = 0;
+            const uCh = child.children;
+            for (let ui = 0; ui < uCh.length; ui++) {
+              if (uCh[ui].userData?.isArmyBanner) {
+                uCh[ui].rotation.y = Math.sin(elapsed * 6.0) * 0.22;
+              }
+            }
+          }
+        }
+
+        const armyDotRight = sinArmy * camRightX + cosArmy * camRightZ;
         let nextArmyEast = this.armyFacingEast;
         if (armyDotRight > 0.06) nextArmyEast = true;
         else if (armyDotRight < -0.06) nextArmyEast = false;
         if (nextArmyEast !== this.armyFacingEast) {
           this.armyFacingEast = nextArmyEast;
-          if (this.armyWarriorSpriteMatEast && this.armyWarriorSpriteMatWest) {
-            const wMat = nextArmyEast ? this.armyWarriorSpriteMatEast : this.armyWarriorSpriteMatWest;
-            for (let wi = 0; wi < this.armyWarriorSprites.length; wi++) {
-              this.armyWarriorSprites[wi].sprite.material = wMat;
-            }
-          }
           if (this.armyHeroSprite && this.armyHeroSpriteMatEast && this.armyHeroSpriteMatWest) {
             this.armyHeroSprite.material = nextArmyEast ? this.armyHeroSpriteMatEast : this.armyHeroSpriteMatWest;
+          }
+        }
+
+        const armyDir = resolveCameraRelativeDirection8(
+          sinArmy,
+          cosArmy,
+          camForwardX,
+          camForwardZ,
+          camRightX,
+          camRightZ
+        );
+
+        let armyAnimState: UnitAnimState = 'walk';
+        if (this.externalMarchVisual) {
+          if (this.externalMarchVisual.inCombatOrGathering) {
+            armyAnimState = this.externalMarchVisual.resourceType ? 'mine' : 'attack';
+          } else if (this.victoryRallyTimer > 0) {
+            armyAnimState = 'rally';
+          } else {
+            armyAnimState = 'walk';
+          }
+        } else if (this.victoryRallyTimer > 0) {
+          armyAnimState = 'rally';
+        } else if (this.armyState === 'IDLE') {
+          armyAnimState = 'idle';
+        } else if ((this.armyState === 'ATTACKING' || this.armyState === 'GATHERING') && this.activeTarget) {
+          const engDist =
+            this.armyState === 'ATTACKING'
+              ? Math.max(3.5, (this.activeTarget.radius || 4) + 3.8)
+              : 2.6;
+          const distNow = Math.hypot(
+            this.armyGroup.position.x - this.activeTarget.position[0],
+            this.armyGroup.position.z - this.activeTarget.position[2]
+          );
+          armyAnimState =
+            distNow <= engDist + 0.35
+              ? this.armyState === 'GATHERING'
+                ? 'mine'
+                : 'attack'
+              : 'walk';
+        } else {
+          armyAnimState = 'walk';
+        }
+
+        const walkFps = THREE.MathUtils.clamp(this.armyMoveSpeed * 0.44, 7.6, 12.6);
+        const frameRate =
+          armyAnimState === 'attack'
+            ? 11.8
+            : armyAnimState === 'mine'
+              ? 8.8
+              : armyAnimState === 'walk'
+                ? walkFps
+                : armyAnimState === 'rally'
+                  ? 8.5
+                  : 1.4;
+        const frameBase = elapsed * frameRate;
+        const armyTroopMode: TroopAnimMode =
+          armyAnimState === 'attack'
+            ? 'attack'
+            : armyAnimState === 'mine'
+              ? 'mine'
+              : armyAnimState === 'rally'
+                ? 'rally'
+                : armyAnimState === 'walk'
+                  ? 'walk'
+                  : 'idle';
+        for (let wi = 0; wi < this.armyWarriorSprites.length; wi++) {
+          const item = this.armyWarriorSprites[wi];
+          if (item.cavalryRig) {
+            updateCavalryGateGuardRig(item.cavalryRig, elapsed, item.idx * 0.85, delta, armyAnimState);
+          } else if (item.troopRig) {
+            updateTroopUnit3DRig(item.troopRig, elapsed, item.idx * 0.85, delta, armyTroopMode);
           }
         }
       }
@@ -7305,7 +10015,14 @@ export class WorldMap {
       }
 
       if (this.currentSceneMode === 'kingdom' && this.insideKingdom3D) {
-        this.insideKingdom3D.update(delta, elapsed, activeShadowState);
+        const insideCamElems = this.cameraController.camera.matrixWorld.elements;
+        const icFwdLen = Math.hypot(insideCamElems[8], insideCamElems[10]) || 1;
+        this.insideKingdom3D.update(delta, elapsed, activeShadowState, {
+          camForwardX: -insideCamElems[8] / icFwdLen,
+          camForwardZ: -insideCamElems[10] / icFwdLen,
+          camRightX: insideCamElems[0],
+          camRightZ: insideCamElems[2],
+        });
       } else {
         syncContactShadowEntries(this.worldBuildingShadowEntries, activeShadowState);
         syncContactShadowEntries(this.castleShadowEntries, activeShadowState);
@@ -7368,6 +10085,348 @@ export class WorldMap {
     }
   }
 
+  private isDryWalkablePoint(x: number, z: number): boolean {
+    if (x < 30 || x > 3170 || z < 30 || z > 3170) return false;
+    if (this.terrainGenerator && this.terrainGenerator.getNileBridgeHeightAt(x, z) !== null) {
+      return true;
+    }
+    const channels = getNileChannelsAtZ(z);
+    for (let i = 0; i < channels.length; i++) {
+      if (Math.abs(x - channels[i].centerX) < channels[i].halfWidth + 2.4) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private updateMonstersAndAI(
+    delta: number,
+    elapsed: number,
+    shadowState: ShadowProjectionState,
+    camRightX: number,
+    camRightZ: number,
+    sinYaw: number,
+    cosYaw: number
+  ) {
+    const armyVisible = Boolean(this.armyGroup && this.armyGroup.visible);
+    const armyX = armyVisible ? this.armyGroup.position.x : 0;
+    const armyZ = armyVisible ? this.armyGroup.position.z : 0;
+
+    this.monsterMeshesMap.forEach((mGroup, id) => {
+      const ent = this.entitiesMap.get(id);
+      if (!ent || ent.isDefeated) return;
+
+      let ai = this.monsterAiMap.get(id);
+      if (!ai) {
+        const regHome = this.monsterHomeRegistry.get(id);
+        const homeX = regHome ? regHome.homeX : ent.position[0];
+        const homeZ = regHome ? regHome.homeZ : ent.position[2];
+        const phase = Math.abs((homeX * 0.037 + homeZ * 0.053) % (Math.PI * 2));
+        ai = {
+          homeX,
+          homeZ,
+          phase,
+          patrolRadius: ent.subtype === 'boss' ? 8.5 : 6.2,
+          leashRadius: 26,
+          aggroRadius: 20,
+          attackRange: Math.max(4.6, (ent.radius || 3.4) + 2.4),
+          moveSpeed:
+            ent.subtype === 'wolf'
+              ? 8.2
+              : ent.subtype === 'boss'
+                ? 7.0
+                : ent.subtype === 'rabbit'
+                  ? 6.4
+                  : 5.4,
+          attackCooldown: 0,
+          state: 'patrol',
+          patrolAngle: phase,
+          lungeTimer: 0,
+        };
+        this.monsterAiMap.set(id, ai);
+      }
+
+      if (ai.attackCooldown > 0) ai.attackCooldown = Math.max(0, ai.attackCooldown - delta);
+      if (ai.lungeTimer > 0) ai.lungeTimer = Math.max(0, ai.lungeTimer - delta);
+
+      const curX = mGroup.position.x;
+      const curZ = mGroup.position.z;
+      const distHome = Math.hypot(curX - ai.homeX, curZ - ai.homeZ);
+      const distArmy = armyVisible ? Math.hypot(armyX - curX, armyZ - curZ) : Infinity;
+      const armyFromHome = armyVisible ? Math.hypot(armyX - ai.homeX, armyZ - ai.homeZ) : Infinity;
+
+      const engagedWithThis =
+        this.activeTarget?.id === id &&
+        (this.armyState === 'ATTACKING' || this.externalMarchVisual?.targetId === id);
+
+      if (
+        armyVisible &&
+        armyFromHome <= ai.leashRadius + 4 &&
+        (distArmy <= ai.aggroRadius ||
+          engagedWithThis ||
+          ((ai.state === 'chase' || ai.state === 'attack') && distArmy <= ai.leashRadius))
+      ) {
+        ai.state = distArmy <= ai.attackRange ? 'attack' : 'chase';
+      } else if (distHome > ai.patrolRadius + 1.8) {
+        ai.state = 'return';
+      } else {
+        ai.state = 'patrol';
+      }
+
+      const mUd = mGroup.userData;
+      let monsterYaw = typeof mUd?.facingYaw === 'number' ? mUd.facingYaw : 0;
+      let moveAmt = 0;
+
+      if (ai.state === 'patrol') {
+        ai.patrolAngle += delta * 0.28;
+        const targetX = ai.homeX + Math.cos(ai.patrolAngle) * ai.patrolRadius;
+        const targetZ = ai.homeZ + Math.sin(ai.patrolAngle) * ai.patrolRadius;
+        const dx = targetX - curX;
+        const dz = targetZ - curZ;
+        const d = Math.hypot(dx, dz);
+        if (d > 0.3) {
+          const step = Math.min(d, ai.moveSpeed * 0.36 * delta);
+          const nx = curX + (dx / d) * step;
+          const nz = curZ + (dz / d) * step;
+          if (this.isDryWalkablePoint(nx, nz)) {
+            const ny = this.getWalkableGroundHeight(nx, nz);
+            mGroup.position.set(nx, ny, nz);
+            ent.position[0] = nx;
+            ent.position[1] = ny;
+            ent.position[2] = nz;
+            moveAmt = step / Math.max(0.004, delta);
+          } else {
+            ai.patrolAngle += Math.PI * 0.45;
+          }
+          monsterYaw = Math.atan2(dx, dz);
+        }
+      } else if (ai.state === 'chase') {
+        const dx = armyX - curX;
+        const dz = armyZ - curZ;
+        const d = Math.hypot(dx, dz) || 1;
+        const step = Math.min(Math.max(0, d - (ai.attackRange - 0.5)), ai.moveSpeed * delta);
+        if (step > 0.02) {
+          const nx = curX + (dx / d) * step;
+          const nz = curZ + (dz / d) * step;
+          if (Math.hypot(nx - ai.homeX, nz - ai.homeZ) <= ai.leashRadius && this.isDryWalkablePoint(nx, nz)) {
+            const ny = this.getWalkableGroundHeight(nx, nz);
+            mGroup.position.set(nx, ny, nz);
+            ent.position[0] = nx;
+            ent.position[1] = ny;
+            ent.position[2] = nz;
+            moveAmt = step / Math.max(0.004, delta);
+          }
+        }
+        monsterYaw = Math.atan2(dx, dz);
+      } else if (ai.state === 'return') {
+        const dx = ai.homeX - curX;
+        const dz = ai.homeZ - curZ;
+        const d = Math.hypot(dx, dz) || 1;
+        const step = Math.min(d, ai.moveSpeed * 0.85 * delta);
+        const nx = curX + (dx / d) * step;
+        const nz = curZ + (dz / d) * step;
+        const ny = this.getWalkableGroundHeight(nx, nz);
+        mGroup.position.set(nx, ny, nz);
+        ent.position[0] = nx;
+        ent.position[1] = ny;
+        ent.position[2] = nz;
+        moveAmt = step / Math.max(0.004, delta);
+        monsterYaw = Math.atan2(dx, dz);
+      } else if (ai.state === 'attack') {
+        monsterYaw = Math.atan2(armyX - curX, armyZ - curZ);
+        if (ai.attackCooldown <= 0) {
+          ai.attackCooldown = ent.subtype === 'boss' ? 1.45 : 1.75;
+          ai.lungeTimer = 0.24;
+          if (armyVisible) {
+            this.spawnImpactSparks(this.armyGroup.position);
+            this._aiProj.copy(this.armyGroup.position);
+            this._aiProj.y += 2.6;
+            this._aiProj.project(this.cameraController.camera);
+            if (Math.abs(this._aiProj.x) <= 1 && Math.abs(this._aiProj.y) <= 1) {
+              const sx = ((this._aiProj.x + 1) * this.container.clientWidth) / 2;
+              const sy = ((-this._aiProj.y + 1) * this.container.clientHeight) / 2;
+              const counterDmg = Math.max(18, Math.round((ent.attackDamage ?? 45) * 0.6));
+              this.onAddCombatFloater?.(
+                ent.subtype === 'boss' ? `🔥 BOSS STRIKE -${counterDmg}` : `⚔️ COUNTER -${counterDmg}`,
+                '#fca5a5',
+                sx,
+                sy - 18
+              );
+            }
+          }
+        }
+      }
+
+      if (this.selectedEntity?.id === id && this.selectionIndicator.visible) {
+        this.selectionIndicator.position.set(ent.position[0], ent.position[1] + 0.18, ent.position[2]);
+      }
+
+      if (mUd) {
+        mUd.facingYaw = monsterYaw;
+        if (mUd.auraDirGroup) {
+          mUd.auraDirGroup.rotation.y = monsterYaw;
+        }
+        const mRig = mUd.monsterRig as Monster3DInstance | undefined;
+        if (mRig) {
+          mRig.group.rotation.y = monsterYaw;
+          updateMonster3DRig(mRig, elapsed, delta, ai.state);
+        }
+      }
+
+      const breath = Math.sin(elapsed * 2.2 + ai.phase);
+      const lungeBump = ai.lungeTimer > 0 ? Math.sin((ai.lungeTimer / 0.24) * Math.PI) * 0.45 : 0;
+
+      const children = mGroup.children;
+      for (let i = 0; i < children.length; i++) {
+        const child = children[i];
+        const ud = child.userData;
+        if (!ud) continue;
+        if (ud.belowTagDist) {
+          child.position.set(sinYaw * ud.belowTagDist, ud.belowTagY ?? 0.25, cosYaw * ud.belowTagDist);
+        } else if (ud.isMonsterBodyRoot) {
+          child.scale.set(
+            1.0 + lungeBump * 0.05,
+            1.0 + lungeBump * 0.04,
+            1.0 + lungeBump * 0.05
+          );
+          child.position.set(0, ud.baseY ?? 0, 0);
+        } else if (ud.isContactShadow) {
+          const sPulse = 1.0 - breath * 0.025;
+          child.scale.set(sPulse, sPulse, 1);
+        } else if (ud.isDirectionalMonsterShadow) {
+          const sPulse = 1.0 - breath * 0.02;
+          const spriteH = typeof ud.spriteHeight === 'number' ? ud.spriteHeight : 5.0;
+          const shift = spriteH * 0.16 * shadowState.contactOffsetFactor;
+          child.position.set(shadowState.fallDirX * shift, 0.07, shadowState.fallDirZ * shift);
+          child.rotation.y = shadowState.shadowYaw;
+          child.scale.set(sPulse * 0.92, sPulse * shadowState.elongation * 1.15, 1);
+        } else if (ud.isMonsterFacingRing) {
+          const rCh = child.children;
+          for (let ri = 0; ri < rCh.length; ri++) {
+            const rChild = rCh[ri];
+            if (rChild.userData?.isMonsterAuraRing) {
+              const pulse = 1.0 + breath * 0.035;
+              rChild.scale.set(pulse, pulse, 1);
+            } else if (rChild.userData?.isBossAuraRing) {
+              const pulse = 1.0 + breath * 0.045;
+              rChild.scale.set(pulse, pulse, 1);
+            }
+          }
+        }
+      }
+    });
+  }
+
+  private updateDefensiveStructures(delta: number) {
+    this.towerScanTimer += delta;
+    if (this.towerScanTimer < 0.25) return;
+    const step = this.towerScanTimer;
+    this.towerScanTimer = 0;
+
+    this.towerDefenseCooldowns.forEach((cd, key) => {
+      if (cd > 0) {
+        this.towerDefenseCooldowns.set(key, Math.max(0, cd - step));
+      }
+    });
+
+    const fireFromTower = (
+      towerId: string,
+      tx: number,
+      ty: number,
+      tz: number,
+      defenseRadius: number,
+      cooldownSec: number,
+      towerAttack: number,
+      isHeavy: boolean
+    ) => {
+      if ((this.towerDefenseCooldowns.get(towerId) ?? 0) > 0) return;
+
+      let bestMonster: WorldEntity | null = null;
+      let bestDistSq = defenseRadius * defenseRadius;
+      this.monsterMeshesMap.forEach((mGroup, mId) => {
+        const mon = this.entitiesMap.get(mId);
+        if (!mon || mon.isDefeated) return;
+        const dx = mGroup.position.x - tx;
+        const dz = mGroup.position.z - tz;
+        const dSq = dx * dx + dz * dz;
+        if (dSq <= bestDistSq) {
+          bestDistSq = dSq;
+          bestMonster = mon;
+        }
+      });
+
+      if (!bestMonster) return;
+      const monEnt = bestMonster as WorldEntity;
+      const monGroup = this.monsterMeshesMap.get(monEnt.id);
+      if (!monGroup) return;
+
+      this.towerDefenseCooldowns.set(towerId, cooldownSec);
+      this._towerPos.set(tx, ty + (isHeavy ? 9.5 : 7.5), tz);
+      this._towerTargetPos.copy(monGroup.position);
+
+      this.spawnSiegeVolley(this._towerPos, this._towerTargetPos, isHeavy);
+      this.spawnImpactSparks(this._towerTargetPos);
+      this.triggerFlinchShake(monGroup);
+
+      const damage = Math.max(25, towerAttack - (monEnt.defense ?? 40));
+      const curHp = monEnt.health ?? monEnt.maxHealth ?? 300;
+      const nextHp = Math.max(0, curHp - damage);
+      monEnt.health = nextHp;
+
+      monGroup.traverse((child) => {
+        const m = child as THREE.Mesh;
+        if (m.isMesh && m.material) {
+          (m.material as any).color?.setHex(0xffffff);
+          this.activeHitFlashes.push({ mesh: m, timer: 0.16, maxTimer: 0.16 });
+        }
+      });
+
+      this._aiProj.copy(monGroup.position);
+      this._aiProj.y += 2.6;
+      this._aiProj.project(this.cameraController.camera);
+      if (Math.abs(this._aiProj.x) <= 1 && Math.abs(this._aiProj.y) <= 1) {
+        const sx = ((this._aiProj.x + 1) * this.container.clientWidth) / 2;
+        const sy = ((-this._aiProj.y + 1) * this.container.clientHeight) / 2;
+        this.onAddCombatFloater?.(`🏹 TOWER -${damage}`, '#38bdf8', sx, sy - 22);
+      }
+
+      if (nextHp <= 0 && !monEnt.isDefeated) {
+        monEnt.isDefeated = true;
+        this.dissolveMonsterIntoSmoke(monGroup, 'monster');
+        this.onMonsterDefeated?.(monEnt);
+      }
+    };
+
+    if (this.myCastleAnchor) {
+      fireFromTower(
+        'my-castle',
+        this.myCastleAnchor.x,
+        this.myCastleAnchor.y,
+        this.myCastleAnchor.z,
+        46,
+        2.3,
+        190,
+        false
+      );
+    }
+
+    this.buildingConquestRefs.forEach((refs, structId) => {
+      const ent = this.entitiesMap.get(structId);
+      if (!ent || ent.ownerFaction !== 'alliance') return;
+      const isHeavy = ent.type === 'congress' || ent.type === 'shrine_a';
+      fireFromTower(
+        structId,
+        refs.group.position.x,
+        refs.group.position.y,
+        refs.group.position.z,
+        isHeavy ? 44 : 36,
+        ent.type === 'congress' ? 1.9 : 2.5,
+        ent.type === 'congress' ? 240 : ent.type === 'shrine_a' ? 195 : 145,
+        isHeavy
+      );
+    });
+  }
+
   private onOrientationChange = () => {
     setTimeout(this.onResize, 60);
     setTimeout(this.onResize, 220);
@@ -7392,6 +10451,7 @@ export class WorldMap {
       const ent = obj.userData?.gameEntity as WorldEntity | undefined;
       if (ent && ent.id === entityId && !ent.isDefeated) {
         this.selectedEntity = ent;
+        this.syncSelectedTagVisibility();
         if (this.shouldHideSelectionCircle(ent)) {
           this.selectionIndicator.visible = false;
         } else {
@@ -7576,6 +10636,14 @@ export class WorldMap {
     }
   }
 
+  public setInsideCourtyardDrill(mode: 'auto' | UnitAnimState): void {
+    this.ensureInsideKingdom3D().setCourtyardDrillState(mode);
+  }
+
+  public triggerInsideBattleTest(): void {
+    this.ensureInsideKingdom3D().triggerBattleTest();
+  }
+
   public zoomOutTo100() {
     this.ensureWorldMapBuilt();
     this.cameraController.zoomOutTo100();
@@ -7644,6 +10712,45 @@ export class WorldMap {
 
     this.vanguard3DRig?.controller.dispose();
     this.vanguard3DRig = null;
+    this.cavalryGateGuardFactory?.dispose();
+    this.cavalryGateGuardFactory = null;
+    this.troopUnit3DFactory?.dispose();
+    this.troopUnit3DFactory = null;
+    this.monster3DFactory?.dispose();
+    this.monster3DFactory = null;
+    this.cachedCavalryGlbBuffer = null;
+    this.cachedAssetGlbBuffers.clear();
+    this.worldSlotTargets.clear();
+    this.worldCustomAssetTemplates.forEach((tmpl) => disposeNormalized3DSubtree(tmpl));
+    this.worldCustomAssetTemplates.clear();
+    this.castleGarrisonHitGeo?.dispose();
+    this.castleGarrisonHitGeo = null;
+    this.castleGarrisonHitMat?.dispose();
+    this.castleGarrisonHitMat = null;
+    this.castleGarrisonPickables = [];
+    this.cavalryGuardParentCastleMap.clear();
+    this.castleGarrisonSubgroups.clear();
+    this.castleGarrisonGuardsMeta.clear();
+    this.castleCavalryGateGuards = [];
+    this.castleStationaryGarrison = [];
+    this.entityTagSprites.clear();
+    this.disposeCustomCastleGlbGroup();
+    this.castleArchSlots.length = 0;
+    this.dracoLoader?.dispose();
+    this.dracoLoader = null;
+    this.gltfLoader = null;
+    this.myCastleArchParent = null;
+    this.insideKingdom3D?.dispose();
+    for (const cls of ['infantry', 'archer', 'cavalry'] as const) {
+      this.playerUnitPools[cls]?.dispose();
+      this.alliedUnitPools[cls]?.dispose();
+      this.courtyardWorldUnitPools[cls]?.dispose();
+    }
+    this.playerUnitPools = {};
+    this.alliedUnitPools = {};
+    this.courtyardWorldUnitPools = {};
+    this.warriorPlaceholderMat?.dispose();
+    this.warriorPlaceholderMat = null;
     this.shaderBarrierMap.forEach((b) => disposeProtectionBarrier(b));
     this.shaderBarrierMap.clear();
     this.vfxManager?.dispose();
