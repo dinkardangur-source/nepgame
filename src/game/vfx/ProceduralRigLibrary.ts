@@ -676,35 +676,49 @@ function buildCavalryClips(): {
     qTrack('horseLegBR', [0, 0.21, 0.42], [[-1.05, 0, 0], [1.15, 0, 0], [-1.05, 0, 0]]),
   ]);
 
-  const march = makeClip('cav_march', 'Cavalry Marching', 0.72, [
-    vTrack('horseBody', 'position', [0, 0.36, 0.72], [
+  const march = makeClip('cav_march', 'Cavalry Marching', 0.88, [
+    vTrack('horseBody', 'position', [0, 0.22, 0.44, 0.66, 0.88], [
       [0, 1.05, 0],
-      [0, 1.15, 0],
+      [0, 1.095, 0],
+      [0, 1.05, 0],
+      [0, 1.095, 0],
       [0, 1.05, 0],
     ]),
-    qTrack('horseLegFL', [0, 0.36, 0.72], [[0.7, 0, 0], [-0.7, 0, 0], [0.7, 0, 0]]),
-    qTrack('horseLegFR', [0, 0.36, 0.72], [[-0.7, 0, 0], [0.7, 0, 0], [-0.7, 0, 0]]),
-    qTrack('horseLegBL', [0, 0.36, 0.72], [[-0.7, 0, 0], [0.7, 0, 0], [-0.7, 0, 0]]),
-    qTrack('horseLegBR', [0, 0.36, 0.72], [[0.7, 0, 0], [-0.7, 0, 0], [0.7, 0, 0]]),
-    qTrack('riderArmR', [0, 0.36, 0.72], [[-1.1, 0, -0.1], [-1.05, 0, -0.1], [-1.1, 0, -0.1]]),
+    qTrack('horseLegFL', [0, 0.44, 0.88], [[0.42, 0, 0], [-0.42, 0, 0], [0.42, 0, 0]]),
+    qTrack('horseLegFR', [0, 0.44, 0.88], [[-0.42, 0, 0], [0.42, 0, 0], [-0.42, 0, 0]]),
+    qTrack('horseLegBL', [0, 0.44, 0.88], [[-0.42, 0, 0], [0.42, 0, 0], [-0.42, 0, 0]]),
+    qTrack('horseLegBR', [0, 0.44, 0.88], [[0.42, 0, 0], [-0.42, 0, 0], [0.42, 0, 0]]),
+    qTrack('riderArmR', [0, 0.44, 0.88], [[-0.65, 0, -0.06], [-0.6, 0, -0.06], [-0.65, 0, -0.06]]),
   ]);
 
   const attack = makeClip(
     'cav_attack',
     'Mounted Weapon Attack',
-    0.62,
+    1.1,
     [
-      qTrack('riderTorso', [0, 0.22, 0.42, 0.62], [
-        [0, -0.4, 0],
-        [0.15, -0.5, 0],
-        [0.25, 0.55, 0],
-        [0, 0, 0],
+      vTrack('horseBody', 'position', [0, 0.35, 0.55, 1.1], [
+        [0, 1.05, 0],
+        [0, 1.05, 0],
+        [0, 1.03, 0],
+        [0, 1.05, 0],
       ]),
-      qTrack('riderArmR', [0, 0.22, 0.42, 0.62], [
-        [-0.8, 0, -0.2],
-        [-2.2, 0, -0.35],
-        [0.45, 0.2, -0.1],
-        [-0.6, 0, -0.15],
+      qTrack('horseLegFL', [0, 1.1], [[0.08, 0, 0], [0.08, 0, 0]]),
+      qTrack('horseLegFR', [0, 1.1], [[-0.06, 0, 0], [-0.06, 0, 0]]),
+      qTrack('horseLegBL', [0, 1.1], [[-0.08, 0, 0], [-0.08, 0, 0]]),
+      qTrack('horseLegBR', [0, 1.1], [[-0.04, 0, 0], [-0.04, 0, 0]]),
+      qTrack('riderTorso', [0, 0.35, 0.52, 0.72, 1.1], [
+        [-0.04, -0.42, 0],
+        [-0.06, -0.48, 0],
+        [0.3, 0.32, 0],
+        [0.22, 0.22, 0],
+        [-0.04, -0.42, 0],
+      ]),
+      qTrack('riderArmR', [0, 0.35, 0.52, 0.72, 1.1], [
+        [0.82, 0, 0.14],
+        [0.94, 0, 0.18],
+        [-1.32, 0, -0.06],
+        [-1.18, 0, -0.06],
+        [0.82, 0, 0.14],
       ]),
     ],
     true
@@ -831,6 +845,29 @@ function buildCavalryClips(): {
     true
   );
 
+  const mine = makeClip('cav_mine', 'Mounted Gathering', 1.2, [
+    vTrack('horseBody', 'position', [0, 0.6, 1.2], [
+      [0, 1.05, 0],
+      [0, 1.03, 0],
+      [0, 1.05, 0],
+    ]),
+    qTrack('horseHead', [0, 0.6, 1.2], [
+      [0.24, 0, 0],
+      [0.42, 0.06, 0],
+      [0.24, 0, 0],
+    ]),
+    qTrack('riderTorso', [0, 0.6, 1.2], [
+      [0.08, -0.1, 0],
+      [0.44, 0.34, 0],
+      [0.08, -0.1, 0],
+    ]),
+    qTrack('riderArmR', [0, 0.6, 1.2], [
+      [-0.55, 0.1, -0.18],
+      [-1.25, -0.22, -0.32],
+      [-0.55, 0.1, -0.18],
+    ]),
+  ]);
+
   const out = {
     clips: {
       IDLE: idle,
@@ -841,8 +878,8 @@ function buildCavalryClips(): {
       ATTACK: attack,
       CAST: charge,
       BLOCK: turn,
-      GATHER: stop,
-      MINE: stop,
+      GATHER: mine,
+      MINE: mine,
       HEAL: idle,
       VICTORY: victory,
       DAMAGE: damage,

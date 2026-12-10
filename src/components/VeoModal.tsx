@@ -118,12 +118,28 @@ export const VeoModal: React.FC<VeoModalProps> = ({
             body: JSON.stringify({ operationName }),
           });
 
-          if (!pollRes.ok) return;
+          if (!pollRes.ok) {
+            const errData = await pollRes.json().catch(() => ({}));
+            if (pollRes.status >= 400 && pollRes.status < 500) {
+              clearInterval(pollRef.current);
+              clearInterval(msgTimerRef.current);
+              setLoading(false);
+              onToast(`Video generation error: ${errData.error || 'Request rejected'}`);
+            }
+            return;
+          }
           const pollData = await pollRes.json();
 
           if (pollData.done) {
             clearInterval(pollRef.current);
             clearInterval(msgTimerRef.current);
+            if (pollData.error) {
+              const msg =
+                typeof pollData.error === 'string'
+                  ? pollData.error
+                  : pollData.error?.message || 'Video generation failed';
+              throw new Error(msg);
+            }
             setStatusMessage('Downloading generated video…');
 
             const downloadRes = await fetch('/api/video-download', {
@@ -132,7 +148,10 @@ export const VeoModal: React.FC<VeoModalProps> = ({
               body: JSON.stringify({ operationName }),
             });
 
-            if (!downloadRes.ok) throw new Error('Failed to retrieve video stream');
+            if (!downloadRes.ok) {
+              const errData = await downloadRes.json().catch(() => ({}));
+              throw new Error(errData.error || 'Failed to retrieve video stream');
+            }
             const videoBlob = await downloadRes.blob();
             const url = URL.createObjectURL(videoBlob);
             setVideoUrl(url);
@@ -140,8 +159,12 @@ export const VeoModal: React.FC<VeoModalProps> = ({
             onAddLog('Veo Video Generated', 'Created cinematic sequence with Veo 3.1.', '🎥');
             onToast('Veo video generation complete!');
           }
-        } catch (pollErr) {
+        } catch (pollErr: any) {
           console.error('Polling error:', pollErr);
+          clearInterval(pollRef.current);
+          clearInterval(msgTimerRef.current);
+          setLoading(false);
+          onToast(`Video generation error: ${pollErr?.message || 'Failed'}`);
         }
       }, 4500);
     } catch (err: any) {

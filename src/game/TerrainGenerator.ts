@@ -336,6 +336,32 @@ export class TerrainGenerator {
   public terrainMaterial!: THREE.MeshStandardMaterial;
   private grassWindUniform = { value: 0 };
 
+  // Instanced vegetation transform records for dynamic castle footprint exclusion
+  private treeVegetationRecords: Array<{ x: number; z: number; baseMatrix: THREE.Matrix4 }> = [];
+  private treeTrunkInst: THREE.InstancedMesh | null = null;
+  private treeConeLowInst: THREE.InstancedMesh | null = null;
+  private treeConeHighInst: THREE.InstancedMesh | null = null;
+  private boulderRecords: Array<{ x: number; z: number; baseMatrix: THREE.Matrix4 }> = [];
+  private boulderInstMesh: THREE.InstancedMesh | null = null;
+  private grassRecords: Array<{ x: number; z: number; baseMatrix: THREE.Matrix4 }> = [];
+  private grassInstMesh: THREE.InstancedMesh | null = null;
+  private mapleRecords: Array<{ x: number; z: number; baseMatrix: THREE.Matrix4 }> = [];
+  private mapleTrunkInstMesh: THREE.InstancedMesh | null = null;
+  private mapleMainInstMesh: THREE.InstancedMesh | null = null;
+  private mapleSideInstMesh: THREE.InstancedMesh | null = null;
+  private mapleTopInstMesh: THREE.InstancedMesh | null = null;
+  private veggieBedRecords: Array<{
+    x: number;
+    z: number;
+    bedMatrix: THREE.Matrix4;
+    cabbages: Array<{ idx: number; matrix: THREE.Matrix4 }>;
+    harvests: Array<{ idx: number; matrix: THREE.Matrix4 }>;
+  }> = [];
+  private veggieBedInstMesh: THREE.InstancedMesh | null = null;
+  private veggieRimInstMesh: THREE.InstancedMesh | null = null;
+  private veggieCabbageInstMesh: THREE.InstancedMesh | null = null;
+  private veggieHarvestInstMesh: THREE.InstancedMesh | null = null;
+
   // Spatial Tile Constants
   public static readonly HEX_RADIUS = 22.0;
   public static readonly CITADEL_ELEVATION = 10.0;
@@ -1523,6 +1549,7 @@ export class TerrainGenerator {
           dummy.scale.set(s * 1.25, s * 0.65, s);
           dummy.updateMatrix();
           boulderInst.setMatrixAt(boulderIdx, dummy.matrix);
+          this.boulderRecords.push({ x: rx, z: rz, baseMatrix: dummy.matrix.clone() });
 
           color.set('#576574').offsetHSL(0, 0, (seededRandom() - 0.5) * 0.12);
           boulderInst.setColorAt(boulderIdx, color);
@@ -1541,6 +1568,7 @@ export class TerrainGenerator {
         trunkInst.setMatrixAt(treeIdx, dummy.matrix);
         coneLowInst.setMatrixAt(treeIdx, dummy.matrix);
         coneHighInst.setMatrixAt(treeIdx, dummy.matrix);
+        this.treeVegetationRecords.push({ x: rx, z: rz, baseMatrix: dummy.matrix.clone() });
 
         // Rich emerald cedar/pine greens across Nile banks, meadows, and outer frontier corners
         if (nile.distBeyondWater < 46.0) {
@@ -1573,6 +1601,11 @@ export class TerrainGenerator {
     coneLowInst.computeBoundingSphere();
     coneHighInst.computeBoundingSphere();
     boulderInst.computeBoundingSphere();
+
+    this.treeTrunkInst = trunkInst;
+    this.treeConeLowInst = coneLowInst;
+    this.treeConeHighInst = coneHighInst;
+    this.boulderInstMesh = boulderInst;
 
     this.vegetationGroup.add(trunkInst, coneLowInst, coneHighInst, boulderInst);
 
@@ -1654,6 +1687,7 @@ export class TerrainGenerator {
       dummy.scale.set(sXZ, sY, sXZ);
       dummy.updateMatrix();
       grassInst.setMatrixAt(grassIdx, dummy.matrix);
+      this.grassRecords.push({ x: gx, z: gz, baseMatrix: dummy.matrix.clone() });
 
       const pick = grassPalette[Math.floor(grassRand() * grassPalette.length)];
       baseGrassCol.set(pick);
@@ -1671,6 +1705,7 @@ export class TerrainGenerator {
     if (grassInst.instanceColor) grassInst.instanceColor.needsUpdate = true;
     grassInst.computeBoundingSphere();
 
+    this.grassInstMesh = grassInst;
     this.vegetationGroup.add(grassInst);
 
     // Hardware-Instanced Autumn Himalayan Maple Trees (Crimson, Scarlet, Burnt Orange, Amber)
@@ -1776,6 +1811,7 @@ export class TerrainGenerator {
       mapleMainInst.setMatrixAt(mapleIdx, dummy.matrix);
       mapleSideInst.setMatrixAt(mapleIdx, dummy.matrix);
       mapleTopInst.setMatrixAt(mapleIdx, dummy.matrix);
+      this.mapleRecords.push({ x: mx, z: mz, baseMatrix: dummy.matrix.clone() });
 
       const baseHex = maplePalette[Math.floor(seededRandom() * maplePalette.length)];
       mapleCol.set(baseHex).offsetHSL((seededRandom() - 0.5) * 0.03, 0.04, (seededRandom() - 0.5) * 0.06);
@@ -1800,6 +1836,11 @@ export class TerrainGenerator {
     mapleMainInst.computeBoundingSphere();
     mapleSideInst.computeBoundingSphere();
     mapleTopInst.computeBoundingSphere();
+
+    this.mapleTrunkInstMesh = mapleTrunkInst;
+    this.mapleMainInstMesh = mapleMainInst;
+    this.mapleSideInstMesh = mapleSideInst;
+    this.mapleTopInstMesh = mapleTopInst;
 
     this.vegetationGroup.add(mapleTrunkInst, mapleMainInst, mapleSideInst, mapleTopInst);
 
@@ -1887,6 +1928,8 @@ export class TerrainGenerator {
 
       const cosY = Math.cos(bedYaw);
       const sinY = Math.sin(bedYaw);
+      const bedCabbages: Array<{ idx: number; matrix: THREE.Matrix4 }> = [];
+      const bedHarvests: Array<{ idx: number; matrix: THREE.Matrix4 }> = [];
 
       for (let c = 0; c < 3; c++) {
         const lx = (-1.1 + c * 1.1) * bedScale;
@@ -1899,6 +1942,7 @@ export class TerrainGenerator {
         vegCropDummy.scale.set(cs, cs * 0.88, cs);
         vegCropDummy.updateMatrix();
         cabbageInst.setMatrixAt(cabbageIdx, vegCropDummy.matrix);
+        bedCabbages.push({ idx: cabbageIdx, matrix: vegCropDummy.matrix.clone() });
         vegCol.set(greenPalette[Math.floor(grassRand() * greenPalette.length)]);
         cabbageInst.setColorAt(cabbageIdx, vegCol);
         cabbageIdx++;
@@ -1915,10 +1959,19 @@ export class TerrainGenerator {
         vegCropDummy.scale.set(hs, hs, hs);
         vegCropDummy.updateMatrix();
         harvestCropInst.setMatrixAt(harvestIdx, vegCropDummy.matrix);
+        bedHarvests.push({ idx: harvestIdx, matrix: vegCropDummy.matrix.clone() });
         vegCol.set(harvestPalette[Math.floor(grassRand() * harvestPalette.length)]);
         harvestCropInst.setColorAt(harvestIdx, vegCol);
         harvestIdx++;
       }
+
+      this.veggieBedRecords.push({
+        x: vx,
+        z: vz,
+        bedMatrix: dummy.matrix.clone(),
+        cabbages: bedCabbages,
+        harvests: bedHarvests,
+      });
 
       veggieBedIdx++;
     }
@@ -1938,7 +1991,128 @@ export class TerrainGenerator {
     cabbageInst.computeBoundingSphere();
     harvestCropInst.computeBoundingSphere();
 
+    this.veggieBedInstMesh = bedInst;
+    this.veggieRimInstMesh = bedRimInst;
+    this.veggieCabbageInstMesh = cabbageInst;
+    this.veggieHarvestInstMesh = harvestCropInst;
+
     this.vegetationGroup.add(bedInst, bedRimInst, cabbageInst, harvestCropInst);
+  }
+
+  /**
+   * Clears all random forest pines, maples, boulders, grass tufts, and veggie garden patches
+   * from every active castle footprint (and cleanly restores vacated ground after relocations/teleports).
+   */
+  public excludeCastlesFromVegetation(
+    castles: Array<{ position: [number, number, number]; radius?: number; isMyCastle?: boolean }>
+  ): void {
+    const hideMatrix = new THREE.Matrix4().makeScale(0, 0, 0);
+    const bounds = castles.map((c) => {
+      const baseR = c.radius ?? (c.isMyCastle ? 15 : 13);
+      const treeR = Math.max(22, baseR + 11);
+      const grassR = Math.max(17, baseR + 6);
+      return {
+        x: c.position[0],
+        z: c.position[2],
+        treeRSq: treeR * treeR,
+        grassRSq: grassR * grassR,
+      };
+    });
+
+    const isInside = (x: number, z: number, useGrass: boolean): boolean => {
+      for (let i = 0; i < bounds.length; i++) {
+        const b = bounds[i];
+        const dx = x - b.x;
+        const dz = z - b.z;
+        const rSq = useGrass ? b.grassRSq : b.treeRSq;
+        if (dx * dx + dz * dz <= rSq) return true;
+      }
+      return false;
+    };
+
+    if (this.treeTrunkInst && this.treeConeLowInst && this.treeConeHighInst) {
+      for (let i = 0; i < this.treeVegetationRecords.length; i++) {
+        const rec = this.treeVegetationRecords[i];
+        const mat = isInside(rec.x, rec.z, false) ? hideMatrix : rec.baseMatrix;
+        this.treeTrunkInst.setMatrixAt(i, mat);
+        this.treeConeLowInst.setMatrixAt(i, mat);
+        this.treeConeHighInst.setMatrixAt(i, mat);
+      }
+      this.treeTrunkInst.instanceMatrix.needsUpdate = true;
+      this.treeConeLowInst.instanceMatrix.needsUpdate = true;
+      this.treeConeHighInst.instanceMatrix.needsUpdate = true;
+      this.treeTrunkInst.computeBoundingSphere();
+      this.treeConeLowInst.computeBoundingSphere();
+      this.treeConeHighInst.computeBoundingSphere();
+    }
+
+    if (this.boulderInstMesh) {
+      for (let i = 0; i < this.boulderRecords.length; i++) {
+        const rec = this.boulderRecords[i];
+        this.boulderInstMesh.setMatrixAt(i, isInside(rec.x, rec.z, false) ? hideMatrix : rec.baseMatrix);
+      }
+      this.boulderInstMesh.instanceMatrix.needsUpdate = true;
+      this.boulderInstMesh.computeBoundingSphere();
+    }
+
+    if (this.grassInstMesh) {
+      for (let i = 0; i < this.grassRecords.length; i++) {
+        const rec = this.grassRecords[i];
+        this.grassInstMesh.setMatrixAt(i, isInside(rec.x, rec.z, true) ? hideMatrix : rec.baseMatrix);
+      }
+      this.grassInstMesh.instanceMatrix.needsUpdate = true;
+      this.grassInstMesh.computeBoundingSphere();
+    }
+
+    if (this.mapleTrunkInstMesh && this.mapleMainInstMesh && this.mapleSideInstMesh && this.mapleTopInstMesh) {
+      for (let i = 0; i < this.mapleRecords.length; i++) {
+        const rec = this.mapleRecords[i];
+        const mat = isInside(rec.x, rec.z, false) ? hideMatrix : rec.baseMatrix;
+        this.mapleTrunkInstMesh.setMatrixAt(i, mat);
+        this.mapleMainInstMesh.setMatrixAt(i, mat);
+        this.mapleSideInstMesh.setMatrixAt(i, mat);
+        this.mapleTopInstMesh.setMatrixAt(i, mat);
+      }
+      this.mapleTrunkInstMesh.instanceMatrix.needsUpdate = true;
+      this.mapleMainInstMesh.instanceMatrix.needsUpdate = true;
+      this.mapleSideInstMesh.instanceMatrix.needsUpdate = true;
+      this.mapleTopInstMesh.instanceMatrix.needsUpdate = true;
+      this.mapleTrunkInstMesh.computeBoundingSphere();
+      this.mapleMainInstMesh.computeBoundingSphere();
+      this.mapleSideInstMesh.computeBoundingSphere();
+      this.mapleTopInstMesh.computeBoundingSphere();
+    }
+
+    if (
+      this.veggieBedInstMesh &&
+      this.veggieRimInstMesh &&
+      this.veggieCabbageInstMesh &&
+      this.veggieHarvestInstMesh
+    ) {
+      for (let i = 0; i < this.veggieBedRecords.length; i++) {
+        const rec = this.veggieBedRecords[i];
+        const hidden = isInside(rec.x, rec.z, false);
+        const bedMat = hidden ? hideMatrix : rec.bedMatrix;
+        this.veggieBedInstMesh.setMatrixAt(i, bedMat);
+        this.veggieRimInstMesh.setMatrixAt(i, bedMat);
+        for (let c = 0; c < rec.cabbages.length; c++) {
+          const cab = rec.cabbages[c];
+          this.veggieCabbageInstMesh.setMatrixAt(cab.idx, hidden ? hideMatrix : cab.matrix);
+        }
+        for (let h = 0; h < rec.harvests.length; h++) {
+          const harv = rec.harvests[h];
+          this.veggieHarvestInstMesh.setMatrixAt(harv.idx, hidden ? hideMatrix : harv.matrix);
+        }
+      }
+      this.veggieBedInstMesh.instanceMatrix.needsUpdate = true;
+      this.veggieRimInstMesh.instanceMatrix.needsUpdate = true;
+      this.veggieCabbageInstMesh.instanceMatrix.needsUpdate = true;
+      this.veggieHarvestInstMesh.instanceMatrix.needsUpdate = true;
+      this.veggieBedInstMesh.computeBoundingSphere();
+      this.veggieRimInstMesh.computeBoundingSphere();
+      this.veggieCabbageInstMesh.computeBoundingSphere();
+      this.veggieHarvestInstMesh.computeBoundingSphere();
+    }
   }
 
   /**

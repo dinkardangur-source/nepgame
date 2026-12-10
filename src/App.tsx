@@ -1,19 +1,20 @@
-import React, { Suspense, lazy } from 'react';
+import React, { Suspense } from 'react';
 import { AuthErrorBoundary } from './components/AuthErrorBoundary';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { UpdatePromptBanner } from './components/UpdatePromptBanner';
 import royalCrestImg from './assets/images/royal_crest_ui.webp';
+import { lazyWithRetry } from './utils/lazyWithRetry';
 
-const AuthGatewayScreen = lazy(() =>
+const AuthGatewayScreen = lazyWithRetry(() =>
   import('./components/AuthGatewayScreen').then((m) => ({ default: m.AuthGatewayScreen }))
 );
-const ProtectedGameShell = lazy(() =>
+const ProtectedGameShell = lazyWithRetry(() =>
   import('./components/ProtectedGameShell').then((m) => ({ default: m.ProtectedGameShell }))
 );
-const AccountModalController = lazy(() =>
+const AccountModalController = lazyWithRetry(() =>
   import('./components/AccountMenusAndModals').then((m) => ({ default: m.AccountModalController }))
 );
-const MobileGoogleAuthRelay = lazy(() =>
+const MobileGoogleAuthRelay = lazyWithRetry(() =>
   import('./components/MobileGoogleAuthRelay').then((m) => ({ default: m.MobileGoogleAuthRelay }))
 );
 

@@ -1778,10 +1778,15 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     };
     animate();
 
+    let lastCanvasW = container.clientWidth;
+    let lastCanvasH = container.clientHeight;
     const handleResize = () => {
       if (!container || !renderer || !camera) return;
       const w = container.clientWidth;
       const h = container.clientHeight;
+      if (w <= 0 || h <= 0 || (w === lastCanvasW && h === lastCanvasH)) return;
+      lastCanvasW = w;
+      lastCanvasH = h;
       const asp = w / h;
       camera.left = (-frustumSize * asp) / 2;
       camera.right = (frustumSize * asp) / 2;
@@ -1789,6 +1794,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       camera.bottom = -frustumSize / 2;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
+      renderer.render(scene, camera);
     };
     window.addEventListener('resize', handleResize);
 

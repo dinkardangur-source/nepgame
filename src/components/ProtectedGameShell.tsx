@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState, useCallback, useMemo, lazy, Suspense } from 'react';
+import React, { useEffect, useRef, useState, useCallback, useMemo, Suspense } from 'react';
+import { lazyWithRetry } from '../utils/lazyWithRetry';
 import { WorldMap } from '../game/WorldMap';
 import { MapNavigationUI } from './MapNavigationUI';
 import {
@@ -52,16 +53,16 @@ import {
   saveCustomCavalryGlbFromUrl,
 } from '../services/customCastleModelStore';
 
-const InsideKingdomView = lazy(() =>
+const InsideKingdomView = lazyWithRetry(() =>
   import('./InsideKingdomView').then((m) => ({ default: m.InsideKingdomView }))
 );
-const StrategicWorldMapModal = lazy(() =>
+const StrategicWorldMapModal = lazyWithRetry(() =>
   import('./StrategicWorldMapModal').then((m) => ({ default: m.StrategicWorldMapModal }))
 );
-const CommandHubDrawer = lazy(() =>
+const CommandHubDrawer = lazyWithRetry(() =>
   import('./CommandHubDrawer').then((m) => ({ default: m.CommandHubDrawer }))
 );
-const Asset3DStudioModal = lazy(() =>
+const Asset3DStudioModal = lazyWithRetry(() =>
   import('./Asset3DStudioModal').then((m) => ({ default: m.Asset3DStudioModal }))
 );
 import {
@@ -3983,6 +3984,9 @@ export const ProtectedGameShell: React.FC<ProtectedGameShellProps> = ({
         balanceConfig={balanceConfig}
         bonuses={bonuses}
         troopInventory={troopInventory}
+        woundedInventory={woundedInventory}
+        hospitalQueue={hospitalQueue}
+        onHealWounded={handleHealWounded}
         activeMarches={activeMarches}
         activeMarchesCount={activeMarches.length}
         battleReportsCount={battleReports.length}

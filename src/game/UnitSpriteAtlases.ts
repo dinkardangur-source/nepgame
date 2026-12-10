@@ -24,19 +24,19 @@ export type Direction8 =
   | 'frontLeft';
 export type UnitMaterialVariant = 'player' | 'allied' | 'courtyard';
 
-export const ARCHER_IDLE_PORTRAIT_URL = '/assets/aistudio/archry_1f7d044d.jpg';
+export const ARCHER_IDLE_PORTRAIT_URL = '/assets/aistudio/archry_1f7d044d.webp';
 export const ARCHER_WALK_SHEET_URL =
-  '/assets/aistudio/3D_Archer_Animation_Sprite_Sheet_af1ecbb1.png';
+  '/assets/aistudio/3D_Archer_Animation_Sprite_Sheet_af1ecbb1.webp';
 export const ARCHER_ATTACK_SHEET_URL =
-  '/assets/aistudio/Nepalese_Archer_Attack_Sprite_Sheet_c9013a2d.png';
+  '/assets/aistudio/Nepalese_Archer_Attack_Sprite_Sheet_c9013a2d.webp';
 
 export const CAVALRY_WALK_SHEET_URL =
-  '/assets/aistudio/Nepali_Cavalry_Sprite_Sheet_51018736.png';
+  '/assets/aistudio/Nepali_Cavalry_Sprite_Sheet_51018736.webp';
 export const CAVALRY_ATTACK_SHEET_URL =
-  '/assets/aistudio/Nepali_Cavalry_Spear_Attack_Sprite_Sheet_d551ff27.png';
+  '/assets/aistudio/Nepali_Cavalry_Spear_Attack_Sprite_Sheet_d551ff27.webp';
 
 export const CARTER_WALK_SHEET_URL =
-  '/assets/aistudio/Nepalese_Villager_Cart_Sprite_Atlas_e14fa094.png';
+  '/assets/aistudio/Nepalese_Villager_Cart_Sprite_Atlas_e14fa094.webp';
 
 export const UNIT_PORTRAIT_URLS: Partial<Record<CombatUnitClass, string>> = {
   infantry: MAGAR_IDLE_PORTRAIT_URL,

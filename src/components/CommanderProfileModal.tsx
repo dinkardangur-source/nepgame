@@ -1257,7 +1257,7 @@ export const CommanderProfileModal: React.FC<CommanderProfileModalProps> = ({
           </div>
           {[
             {
-              label: 'Background Music (Strings, Flutes & War Drums)',
+              label: `Background Music (${soundEngine.getActiveMusicTitle()})`,
               active: audioSettings.musicEnabled,
               toggle: () => {
                 const next = soundEngine.toggleMusicEnabled();

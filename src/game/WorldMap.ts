@@ -696,6 +696,8 @@ export class WorldMap {
   private pendingInsideKingdomSnapshot: Partial<InsideKingdomSnapshot> | null = null;
   public currentSceneMode: 'world' | 'kingdom' = 'world';
   private resizeObserver: ResizeObserver | null = null;
+  private lastRendererWidth = 0;
+  private lastRendererHeight = 0;
   private worldMapBuilt = false;
   private worldBuildStage = 0;
   private worldBuildRafId: number | null = null;
@@ -884,6 +886,7 @@ export class WorldMap {
     {
       homeX: number;
       homeZ: number;
+      idleYaw: number;
       phase: number;
       patrolRadius: number;
       leashRadius: number;
@@ -891,7 +894,10 @@ export class WorldMap {
       attackRange: number;
       moveSpeed: number;
       attackCooldown: number;
-      state: 'patrol' | 'chase' | 'attack' | 'return';
+      provokedTimer: number;
+      attackerX: number | null;
+      attackerZ: number | null;
+      state: 'idle' | 'patrol' | 'chase' | 'attack' | 'return';
       patrolAngle: number;
       lungeTimer: number;
     }
@@ -1016,22 +1022,9 @@ export class WorldMap {
 
   private applyQualityTier(tier: 'high' | 'balanced' | 'performance') {
     this.qualityTier = tier;
-    const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
-    const targetPr = this.isSoftwareGl
-      ? 1
-      : tier === 'high'
-        ? Math.min(dpr, 1.5)
-        : tier === 'balanced'
-          ? Math.min(dpr, 1.15)
-          : Math.min(dpr, 0.9);
 
-    if (this.renderer && Math.abs(this.renderer.getPixelRatio() - targetPr) > 0.02) {
-      this.renderer.setPixelRatio(targetPr);
-      const w = Math.max(1, this.container.clientWidth);
-      const h = Math.max(1, this.container.clientHeight);
-      this.renderer.setSize(w, h, false);
-    }
-
+    // Never call renderer.setPixelRatio or renderer.setSize mid-gameplay:
+    // reallocating the WebGL drawing buffer clears preserveDrawingBuffer=false canvases and causes screen blinking.
     if (this.renderer) {
       if (tier === 'high' && !this.isSoftwareGl && !this.powerSaveMode) {
         this.renderer.shadowMap.autoUpdate = true;
@@ -1377,12 +1370,13 @@ export class WorldMap {
       powerPreference: 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.setSize(
-      Math.max(1, this.container.clientWidth),
-      Math.max(1, this.container.clientHeight)
-    );
+    const initW = Math.max(1, this.container.clientWidth);
+    const initH = Math.max(1, this.container.clientHeight);
+    this.renderer.setSize(initW, initH);
+    this.lastRendererWidth = initW;
+    this.lastRendererHeight = initH;
     this.renderer.setPixelRatio(
-      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.75)
+      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.5)
     );
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -4482,6 +4476,7 @@ export class WorldMap {
     this.rebuildCastleAnimCache();
     void this.reloadMyCastleGlbModel();
     void this.reloadCavalryGlbModel();
+    this.terrainGenerator?.excludeCastlesFromVegetation(this.castlesList);
 
     this.onCastlesUpdated?.(this.castlesList);
 
@@ -5624,10 +5619,10 @@ export class WorldMap {
 
       const artCfg = getMonsterArtConfig(mData.subtype, mData.level, mData.name);
 
-      // Compute varied tactical world guard bearing (facing toward heartland + deterministic patrol spread)
-      const toCenterYaw = Math.atan2(1600 - mData.position[0], 1568 - mData.position[2]);
-      const spreadOffset = ((mIdx % 5) - 2) * 0.44;
-      const initialFacingYaw = toCenterYaw + spreadOffset;
+      // Deterministic full 360° varied idle direction per monster spawn
+      const yawHash = Math.sin(mData.position[0] * 0.173 + mData.position[2] * 0.317 + mIdx * 1.618) * 43758.5453;
+      const yawFrac = yawHash - Math.floor(yawHash);
+      const initialFacingYaw = ((yawFrac * Math.PI * 2 + mIdx * 2.399963) % (Math.PI * 2)) - Math.PI;
       const initialFacingEast = Math.sin(initialFacingYaw) >= 0;
 
       // 1. Soft radial contact shadow grounded beneath monster feet + sun-synced directional shadow oval
@@ -5731,12 +5726,39 @@ export class WorldMap {
 
       mGroup.add(bodyRoot);
       mGroup.userData = {
+        idleYaw: initialFacingYaw,
         facingYaw: initialFacingYaw,
         facingEast: initialFacingEast,
         monsterRig,
         auraDirGroup,
       };
       registerMonster(mGroup, mData, artCfg.belowTagDist);
+      const monPhase = Math.abs((mData.position[0] * 0.037 + mData.position[2] * 0.053) % (Math.PI * 2));
+      this.monsterAiMap.set(mData.id, {
+        homeX: mData.position[0],
+        homeZ: mData.position[2],
+        idleYaw: initialFacingYaw,
+        phase: monPhase,
+        patrolRadius: mData.subtype === 'boss' ? 8.5 : 6.2,
+        leashRadius: 28,
+        aggroRadius: 20,
+        attackRange: Math.max(4.8, (mData.radius || 3.4) + 2.4),
+        moveSpeed:
+          mData.subtype === 'wolf'
+            ? 8.2
+            : mData.subtype === 'boss'
+              ? 7.0
+              : mData.subtype === 'rabbit'
+                ? 6.4
+                : 5.4,
+        attackCooldown: 0,
+        provokedTimer: 0,
+        attackerX: null,
+        attackerZ: null,
+        state: 'idle',
+        patrolAngle: monPhase,
+        lungeTimer: 0,
+      });
     }
   }
 
@@ -7004,6 +7026,7 @@ export class WorldMap {
     }
     const ent = this.entitiesMap.get(id);
     if (!ent) return;
+    const prevHealth = ent.health;
     const wasDefeated = Boolean(ent.isDefeated);
     Object.assign(ent, patch);
 
@@ -7023,12 +7046,36 @@ export class WorldMap {
           }
           const ai = this.monsterAiMap.get(id);
           if (ai) {
-            ai.state = 'patrol';
+            ai.state = 'idle';
             ai.attackCooldown = 0;
             ai.lungeTimer = 0;
+            ai.provokedTimer = 0;
+            ai.attackerX = null;
+            ai.attackerZ = null;
+            grp.userData.facingYaw = ai.idleYaw;
+            if (grp.userData.auraDirGroup) {
+              grp.userData.auraDirGroup.rotation.y = ai.idleYaw;
+            }
+            if (grp.userData.monsterRig) {
+              grp.userData.monsterRig.group.rotation.y = ai.idleYaw;
+            }
           }
           grp.visible = true;
           this.spawnImpactSparks(grp.position);
+        } else if (
+          typeof patch.health === 'number' &&
+          typeof prevHealth === 'number' &&
+          patch.health < prevHealth &&
+          !ent.isDefeated
+        ) {
+          const ax = this.armyGroup?.visible
+            ? this.armyGroup.position.x
+            : this.externalMarchVisual?.from?.[0];
+          const az = this.armyGroup?.visible
+            ? this.armyGroup.position.z
+            : this.externalMarchVisual?.from?.[2];
+          this.provokeMonster(id, ax, az, 4.0);
+          this.flashEntityHit(grp, 0.16);
         }
       }
     } else if (ent.category === 'resource') {
@@ -7125,6 +7172,7 @@ export class WorldMap {
     castle.position = [...newPos];
     entity.position = [...newPos];
     cGroup.position.set(newPos[0], newPos[1], newPos[2]);
+    this.terrainGenerator?.excludeCastlesFromVegetation(this.castlesList);
 
     // Move that castle's mounted gate cavalry guards & garrison flankers cleanly with the teleported citadel
     const garrisonSubgroup = this.castleGarrisonSubgroups.get(castleId);
@@ -8105,11 +8153,21 @@ export class WorldMap {
       this.spawnImpactSparks(proj);
     } else {
       this.spawnSiegeVolley(this.armyGroup.position, meshGroup.position, isHeavy);
+      let attackerX = this.armyGroup.visible ? this.armyGroup.position.x : undefined;
+      let attackerZ = this.armyGroup.visible ? this.armyGroup.position.z : undefined;
       this.alliedRallyColumns.forEach((colEntry) => {
         if (colEntry.group.visible) {
           this.spawnSiegeVolley(colEntry.group.position, meshGroup.position, true);
+          if (attackerX === undefined && colEntry.targetId === targetId) {
+            attackerX = colEntry.group.position.x;
+            attackerZ = colEntry.group.position.z;
+          }
         }
       });
+      if (ent.category === 'monster') {
+        this.provokeMonster(targetId, attackerX, attackerZ, 4.2);
+        this.flashEntityHit(meshGroup, 0.16);
+      }
       this.triggerFlinchShake(meshGroup);
       this.spawnImpactSparks(proj);
       this.spawnShockwave(meshGroup.position, isHeavy ? 0xfacc15 : 0xf87171, Math.max(4.5, ent.radius * 0.9), 0.5);
@@ -8480,13 +8538,8 @@ export class WorldMap {
       }
 
       if (isMonster) {
-        meshGroup.traverse((child) => {
-          const m = child as THREE.Mesh;
-          if (m.isMesh && m.material) {
-            (m.material as any).color?.setHex(0xffffff);
-            this.activeHitFlashes.push({ mesh: m, timer: 0.18, maxTimer: 0.18 });
-          }
-        });
+        this.provokeMonster(entity.id, this.armyGroup.position.x, this.armyGroup.position.z, 4.5);
+        this.flashEntityHit(meshGroup, 0.18);
       }
       return;
     }
@@ -9925,12 +9978,24 @@ export class WorldMap {
         }
       }
 
-      // Process Hit Flashes
+      // Process Hit Flashes (restore exact per-mesh original material color/emissive)
       for (let i = this.activeHitFlashes.length - 1; i >= 0; i--) {
         const h = this.activeHitFlashes[i];
         h.timer -= delta;
         if (h.timer <= 0) {
-          (h.mesh.material as any).color?.setHex(0xffffff);
+          const mat = h.mesh.material as any;
+          const ud = h.mesh.userData;
+          if (mat) {
+            if (typeof ud?._origColorHex === 'number' && mat.color?.setHex) {
+              mat.color.setHex(ud._origColorHex);
+            }
+            if (typeof ud?._origEmissiveHex === 'number' && mat.emissive?.setHex) {
+              mat.emissive.setHex(ud._origEmissiveHex);
+            }
+            if (typeof ud?._origEmissiveInt === 'number' && typeof mat.emissiveIntensity === 'number') {
+              mat.emissiveIntensity = ud._origEmissiveInt;
+            }
+          }
           this.activeHitFlashes.splice(i, 1);
         }
       }
@@ -10099,12 +10164,83 @@ export class WorldMap {
     return true;
   }
 
+  private flashEntityHit(group: THREE.Group, duration = 0.16, emissiveFlashHex = 0xff6b6b) {
+    group.traverse((child) => {
+      const m = child as THREE.Mesh;
+      if (!m.isMesh || !m.visible || !m.material || Array.isArray(m.material)) return;
+      const ud = m.userData;
+      if (
+        ud?.isContactShadow ||
+        ud?.isDirectionalMonsterShadow ||
+        ud?.isMonsterAuraRing ||
+        ud?.isBossAuraRing
+      ) {
+        return;
+      }
+
+      if (!ud._isolatedFlashMat) {
+        const cloned = m.material.clone();
+        m.material = cloned;
+        ud._isolatedFlashMat = true;
+        const cMat = cloned as any;
+        if (cMat.color?.getHex) ud._origColorHex = cMat.color.getHex();
+        if (cMat.emissive?.getHex) ud._origEmissiveHex = cMat.emissive.getHex();
+        if (typeof cMat.emissiveIntensity === 'number') {
+          ud._origEmissiveInt = cMat.emissiveIntensity;
+        }
+      }
+
+      const mat = m.material as any;
+      if (mat.emissive?.setHex) {
+        mat.emissive.setHex(emissiveFlashHex);
+        if (typeof mat.emissiveIntensity === 'number') {
+          mat.emissiveIntensity = Math.max(0.75, (ud._origEmissiveInt ?? 0) + 0.65);
+        }
+      }
+      if (mat.color?.setHex) {
+        mat.color.setHex(0xffffff);
+      }
+
+      for (let i = 0; i < this.activeHitFlashes.length; i++) {
+        if (this.activeHitFlashes[i].mesh === m) {
+          this.activeHitFlashes[i].timer = duration;
+          this.activeHitFlashes[i].maxTimer = duration;
+          return;
+        }
+      }
+      this.activeHitFlashes.push({ mesh: m, timer: duration, maxTimer: duration });
+    });
+  }
+
+  private provokeMonster(
+    monsterId: string,
+    attackerX?: number,
+    attackerZ?: number,
+    durationSec = 4.2
+  ) {
+    const ai = this.monsterAiMap.get(monsterId);
+    if (!ai) return;
+    ai.provokedTimer = Math.max(ai.provokedTimer, durationSec);
+    if (typeof attackerX === 'number' && typeof attackerZ === 'number') {
+      ai.attackerX = attackerX;
+      ai.attackerZ = attackerZ;
+    }
+  }
+
+  private turnYawSmooth(current: number, target: number, maxStep: number): number {
+    let diff = target - current;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    if (Math.abs(diff) <= maxStep) return target;
+    return current + Math.sign(diff) * maxStep;
+  }
+
   private updateMonstersAndAI(
     delta: number,
     elapsed: number,
     shadowState: ShadowProjectionState,
-    camRightX: number,
-    camRightZ: number,
+    _camRightX: number,
+    _camRightZ: number,
     sinYaw: number,
     cosYaw: number
   ) {
@@ -10122,14 +10258,18 @@ export class WorldMap {
         const homeX = regHome ? regHome.homeX : ent.position[0];
         const homeZ = regHome ? regHome.homeZ : ent.position[2];
         const phase = Math.abs((homeX * 0.037 + homeZ * 0.053) % (Math.PI * 2));
+        const fallbackYaw = typeof mGroup.userData?.idleYaw === 'number'
+          ? mGroup.userData.idleYaw
+          : ((phase - Math.PI) as number);
         ai = {
           homeX,
           homeZ,
+          idleYaw: fallbackYaw,
           phase,
           patrolRadius: ent.subtype === 'boss' ? 8.5 : 6.2,
-          leashRadius: 26,
+          leashRadius: 28,
           aggroRadius: 20,
-          attackRange: Math.max(4.6, (ent.radius || 3.4) + 2.4),
+          attackRange: Math.max(4.8, (ent.radius || 3.4) + 2.4),
           moveSpeed:
             ent.subtype === 'wolf'
               ? 8.2
@@ -10139,7 +10279,10 @@ export class WorldMap {
                   ? 6.4
                   : 5.4,
           attackCooldown: 0,
-          state: 'patrol',
+          provokedTimer: 0,
+          attackerX: null,
+          attackerZ: null,
+          state: 'idle',
           patrolAngle: phase,
           lungeTimer: 0,
         };
@@ -10148,61 +10291,61 @@ export class WorldMap {
 
       if (ai.attackCooldown > 0) ai.attackCooldown = Math.max(0, ai.attackCooldown - delta);
       if (ai.lungeTimer > 0) ai.lungeTimer = Math.max(0, ai.lungeTimer - delta);
+      if (ai.provokedTimer > 0) ai.provokedTimer = Math.max(0, ai.provokedTimer - delta);
 
       const curX = mGroup.position.x;
       const curZ = mGroup.position.z;
       const distHome = Math.hypot(curX - ai.homeX, curZ - ai.homeZ);
-      const distArmy = armyVisible ? Math.hypot(armyX - curX, armyZ - curZ) : Infinity;
-      const armyFromHome = armyVisible ? Math.hypot(armyX - ai.homeX, armyZ - ai.homeZ) : Infinity;
 
-      const engagedWithThis =
-        this.activeTarget?.id === id &&
-        (this.armyState === 'ATTACKING' || this.externalMarchVisual?.targetId === id);
-
-      if (
+      // Monsters remain strictly idle until directly attacked or engaged in combat here
+      const playerAttackingHere =
         armyVisible &&
-        armyFromHome <= ai.leashRadius + 4 &&
-        (distArmy <= ai.aggroRadius ||
-          engagedWithThis ||
-          ((ai.state === 'chase' || ai.state === 'attack') && distArmy <= ai.leashRadius))
-      ) {
-        ai.state = distArmy <= ai.attackRange ? 'attack' : 'chase';
-      } else if (distHome > ai.patrolRadius + 1.8) {
-        ai.state = 'return';
+        ((this.activeTarget?.id === id && this.armyState === 'ATTACKING') ||
+          (this.externalMarchVisual?.targetId === id && Boolean(this.externalMarchVisual?.inCombatOrGathering)));
+
+      if (playerAttackingHere) {
+        ai.attackerX = armyX;
+        ai.attackerZ = armyZ;
+        ai.provokedTimer = Math.max(ai.provokedTimer, 1.8);
       } else {
-        ai.state = 'patrol';
+        this.alliedRallyColumns.forEach((colEntry) => {
+          if (
+            colEntry.group.visible &&
+            colEntry.targetId === id &&
+            colEntry.inCombatOrGathering
+          ) {
+            ai!.attackerX = colEntry.group.position.x;
+            ai!.attackerZ = colEntry.group.position.z;
+            ai!.provokedTimer = Math.max(ai!.provokedTimer, 1.8);
+          }
+        });
+      }
+
+      if (ai.provokedTimer > 0 && ai.attackerX !== null && ai.attackerZ !== null) {
+        const distToAttacker = Math.hypot(ai.attackerX - curX, ai.attackerZ - curZ);
+        const attackerFromHome = Math.hypot(ai.attackerX - ai.homeX, ai.attackerZ - ai.homeZ);
+        if (attackerFromHome <= ai.leashRadius + 10) {
+          ai.state = distToAttacker <= ai.attackRange + 1.5 ? 'attack' : 'chase';
+        } else {
+          ai.provokedTimer = 0;
+          ai.attackerX = null;
+          ai.attackerZ = null;
+          ai.state = distHome > 0.45 ? 'return' : 'idle';
+        }
+      } else {
+        ai.attackerX = null;
+        ai.attackerZ = null;
+        ai.state = distHome > 0.45 ? 'return' : 'idle';
       }
 
       const mUd = mGroup.userData;
-      let monsterYaw = typeof mUd?.facingYaw === 'number' ? mUd.facingYaw : 0;
-      let moveAmt = 0;
+      let monsterYaw = typeof mUd?.facingYaw === 'number' ? mUd.facingYaw : ai.idleYaw;
 
-      if (ai.state === 'patrol') {
-        ai.patrolAngle += delta * 0.28;
-        const targetX = ai.homeX + Math.cos(ai.patrolAngle) * ai.patrolRadius;
-        const targetZ = ai.homeZ + Math.sin(ai.patrolAngle) * ai.patrolRadius;
-        const dx = targetX - curX;
-        const dz = targetZ - curZ;
-        const d = Math.hypot(dx, dz);
-        if (d > 0.3) {
-          const step = Math.min(d, ai.moveSpeed * 0.36 * delta);
-          const nx = curX + (dx / d) * step;
-          const nz = curZ + (dz / d) * step;
-          if (this.isDryWalkablePoint(nx, nz)) {
-            const ny = this.getWalkableGroundHeight(nx, nz);
-            mGroup.position.set(nx, ny, nz);
-            ent.position[0] = nx;
-            ent.position[1] = ny;
-            ent.position[2] = nz;
-            moveAmt = step / Math.max(0.004, delta);
-          } else {
-            ai.patrolAngle += Math.PI * 0.45;
-          }
-          monsterYaw = Math.atan2(dx, dz);
-        }
-      } else if (ai.state === 'chase') {
-        const dx = armyX - curX;
-        const dz = armyZ - curZ;
+      if (ai.state === 'idle') {
+        monsterYaw = this.turnYawSmooth(monsterYaw, ai.idleYaw, delta * 5.0);
+      } else if (ai.state === 'chase' && ai.attackerX !== null && ai.attackerZ !== null) {
+        const dx = ai.attackerX - curX;
+        const dz = ai.attackerZ - curZ;
         const d = Math.hypot(dx, dz) || 1;
         const step = Math.min(Math.max(0, d - (ai.attackRange - 0.5)), ai.moveSpeed * delta);
         if (step > 0.02) {
@@ -10214,30 +10357,41 @@ export class WorldMap {
             ent.position[0] = nx;
             ent.position[1] = ny;
             ent.position[2] = nz;
-            moveAmt = step / Math.max(0.004, delta);
           }
         }
-        monsterYaw = Math.atan2(dx, dz);
+        const targetYaw = Math.atan2(dx, dz);
+        monsterYaw = this.turnYawSmooth(monsterYaw, targetYaw, delta * 9.0);
       } else if (ai.state === 'return') {
         const dx = ai.homeX - curX;
         const dz = ai.homeZ - curZ;
-        const d = Math.hypot(dx, dz) || 1;
-        const step = Math.min(d, ai.moveSpeed * 0.85 * delta);
-        const nx = curX + (dx / d) * step;
-        const nz = curZ + (dz / d) * step;
-        const ny = this.getWalkableGroundHeight(nx, nz);
-        mGroup.position.set(nx, ny, nz);
-        ent.position[0] = nx;
-        ent.position[1] = ny;
-        ent.position[2] = nz;
-        moveAmt = step / Math.max(0.004, delta);
-        monsterYaw = Math.atan2(dx, dz);
-      } else if (ai.state === 'attack') {
-        monsterYaw = Math.atan2(armyX - curX, armyZ - curZ);
+        const d = Math.hypot(dx, dz);
+        if (d <= 0.45) {
+          const hy = this.getWalkableGroundHeight(ai.homeX, ai.homeZ);
+          mGroup.position.set(ai.homeX, hy, ai.homeZ);
+          ent.position[0] = ai.homeX;
+          ent.position[1] = hy;
+          ent.position[2] = ai.homeZ;
+          ai.state = 'idle';
+          monsterYaw = this.turnYawSmooth(monsterYaw, ai.idleYaw, delta * 5.0);
+        } else {
+          const step = Math.min(d, ai.moveSpeed * 0.85 * delta);
+          const nx = curX + (dx / d) * step;
+          const nz = curZ + (dz / d) * step;
+          const ny = this.getWalkableGroundHeight(nx, nz);
+          mGroup.position.set(nx, ny, nz);
+          ent.position[0] = nx;
+          ent.position[1] = ny;
+          ent.position[2] = nz;
+          monsterYaw = this.turnYawSmooth(monsterYaw, Math.atan2(dx, dz), delta * 7.0);
+        }
+      } else if (ai.state === 'attack' && ai.attackerX !== null && ai.attackerZ !== null) {
+        const targetYaw = Math.atan2(ai.attackerX - curX, ai.attackerZ - curZ);
+        monsterYaw = this.turnYawSmooth(monsterYaw, targetYaw, delta * 11.0);
         if (ai.attackCooldown <= 0) {
           ai.attackCooldown = ent.subtype === 'boss' ? 1.45 : 1.75;
           ai.lungeTimer = 0.24;
-          if (armyVisible) {
+          const distArmy = armyVisible ? Math.hypot(armyX - curX, armyZ - curZ) : Infinity;
+          if (armyVisible && distArmy <= ai.attackRange + 5.5) {
             this.spawnImpactSparks(this.armyGroup.position);
             this._aiProj.copy(this.armyGroup.position);
             this._aiProj.y += 2.6;
@@ -10367,19 +10521,14 @@ export class WorldMap {
       this.spawnSiegeVolley(this._towerPos, this._towerTargetPos, isHeavy);
       this.spawnImpactSparks(this._towerTargetPos);
       this.triggerFlinchShake(monGroup);
+      this.provokeMonster(monEnt.id, tx, tz, 4.5);
 
       const damage = Math.max(25, towerAttack - (monEnt.defense ?? 40));
       const curHp = monEnt.health ?? monEnt.maxHealth ?? 300;
       const nextHp = Math.max(0, curHp - damage);
       monEnt.health = nextHp;
 
-      monGroup.traverse((child) => {
-        const m = child as THREE.Mesh;
-        if (m.isMesh && m.material) {
-          (m.material as any).color?.setHex(0xffffff);
-          this.activeHitFlashes.push({ mesh: m, timer: 0.16, maxTimer: 0.16 });
-        }
-      });
+      this.flashEntityHit(monGroup, 0.16);
 
       this._aiProj.copy(monGroup.position);
       this._aiProj.y += 2.6;
@@ -10397,19 +10546,7 @@ export class WorldMap {
       }
     };
 
-    if (this.myCastleAnchor) {
-      fireFromTower(
-        'my-castle',
-        this.myCastleAnchor.x,
-        this.myCastleAnchor.y,
-        this.myCastleAnchor.z,
-        46,
-        2.3,
-        190,
-        false
-      );
-    }
-
+    // Castles do NOT auto-attack monsters directly; only conquered Shrines & The Congress auto-defend.
     this.buildingConquestRefs.forEach((refs, structId) => {
       const ent = this.entitiesMap.get(structId);
       if (!ent || ent.ownerFaction !== 'alliance') return;
@@ -10433,11 +10570,16 @@ export class WorldMap {
   };
 
   private onResize = () => {
-    if (!this.container || !this.renderer) return;
-    const w = this.container.clientWidth;
-    const h = this.container.clientHeight;
+    if (this.isDisposed || this.isContextLost || !this.container || !this.renderer) return;
+    const w = Math.max(1, this.container.clientWidth);
+    const h = Math.max(1, this.container.clientHeight);
     if (w <= 0 || h <= 0) return;
-    this.renderer.setSize(w, h);
+    if (w === this.lastRendererWidth && h === this.lastRendererHeight) return;
+    this.lastRendererWidth = w;
+    this.lastRendererHeight = h;
+    this.renderer.setSize(w, h, false);
+    this.cameraController?.syncAfterContainerResize(w, h);
+    this.renderer.render(this.scene, this.cameraController.camera);
   };
 
   public panTo(x: number, z: number) {

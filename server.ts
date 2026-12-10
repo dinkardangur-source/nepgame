@@ -17,33 +17,112 @@ const HOST = '0.0.0.0';
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
+function isAllowedCorsOrigin(origin: string | undefined, reqHost: string | undefined): boolean {
+  if (!origin) return false;
+  try {
+    const parsed = new URL(origin);
+    if (reqHost && parsed.host.toLowerCase() === reqHost.toLowerCase()) {
+      return true;
+    }
+    const hostname = parsed.hostname.toLowerCase();
+    if (hostname === 'localhost' || hostname === '127.0.0.1') {
+      return true;
+    }
+    if (parsed.protocol === 'https:' && (hostname.endsWith('.run.app') || hostname.endsWith('.web.app') || hostname.endsWith('.firebaseapp.com'))) {
+      return true;
+    }
+    if (parsed.protocol === 'capacitor:') {
+      return hostname === 'localhost';
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
 app.use((req: Request, res: Response, next: NextFunction) => {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, HEAD, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', '*');
+  const origin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+  const reqHost = typeof req.headers.host === 'string' ? req.headers.host : undefined;
+  if (isAllowedCorsOrigin(origin, reqHost) && origin) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, HEAD, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  }
   if (req.method === 'OPTIONS') {
     return res.sendStatus(204);
   }
   next();
 });
 
+let ai: GoogleGenAI | null = null;
+let cachedGeminiKey: string | undefined;
+
 function getGenAIClient(): GoogleGenAI | null {
-  const key = process.env.GEMINI_API_KEY;
+  const key = process.env.GEMINI_API_KEY?.trim();
   if (!key) return null;
-  if (!ai) {
+  if (!ai || cachedGeminiKey !== key) {
     ai = new GoogleGenAI({
       apiKey: key,
       httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
     });
+    cachedGeminiKey = key;
   }
   return ai;
 }
 
-let ai: GoogleGenAI | null = null;
-if (process.env.GEMINI_API_KEY) {
-  ai = getGenAIClient();
-} else {
+const ALLOWED_IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const ALLOWED_IMAGE_ASPECT_RATIOS = new Set(['1:1', '3:4', '9:16', '16:9', '4:3']);
+const ALLOWED_IMAGE_SIZES = new Set(['1K', '2K', '4K']);
+
+function normalizeImageMimeType(raw: unknown): string {
+  if (typeof raw === 'string') {
+    const cleaned = raw.trim().toLowerCase();
+    if (ALLOWED_IMAGE_MIME_TYPES.has(cleaned)) return cleaned;
+  }
+  return 'image/jpeg';
+}
+
+function getUpstreamErrorInfo(error: unknown, fallbackMessage: string): { status: number; message: string } {
+  const errObj = error as { status?: number; code?: number; message?: string } | undefined;
+  const rawMessage = typeof errObj?.message === 'string' && errObj.message.trim()
+    ? errObj.message.trim()
+    : fallbackMessage;
+  const rawStatus = Number(errObj?.status ?? errObj?.code);
+  if (rawStatus === 400 || rawStatus === 403 || rawStatus === 404 || rawStatus === 429) {
+    return { status: rawStatus, message: rawMessage };
+  }
+  if (/PERMISSION_DENIED|API_KEY_INVALID|API key not valid/i.test(rawMessage)) {
+    return { status: 403, message: rawMessage };
+  }
+  if (/RESOURCE_EXHAUSTED|quota/i.test(rawMessage)) {
+    return { status: 429, message: rawMessage };
+  }
+  return { status: 500, message: rawMessage };
+}
+
+async function withGeminiRetry<T>(fn: () => Promise<T>, maxAttempts = 2): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await fn();
+    } catch (error) {
+      lastError = error;
+      const { status } = getUpstreamErrorInfo(error, '');
+      const isTransient = status === 429 || status === 503 || status === 500;
+      if (!isTransient || attempt >= maxAttempts) {
+        throw error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 600 * attempt));
+    }
+  }
+  throw lastError;
+}
+
+if (!process.env.GEMINI_API_KEY) {
   console.warn('[Himalayan Realms] GEMINI_API_KEY not found in environment.');
+} else {
+  getGenAIClient();
 }
 
 // Veo Video Generation API
@@ -51,36 +130,43 @@ app.post('/api/generate-video', async (req: Request, res: Response) => {
   try {
     const client = getGenAIClient();
     if (!client) {
-      return res.status(400).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+      return res.status(503).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
     }
 
-    const { imageBase64, mimeType = 'image/jpeg', prompt = '', aspectRatio = '16:9' } = req.body;
-    if (!imageBase64) {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const imageBase64 = typeof body.imageBase64 === 'string' ? body.imageBase64 : '';
+    const mimeType = normalizeImageMimeType(body.mimeType);
+    const prompt = typeof body.prompt === 'string' ? body.prompt.trim().slice(0, 2000) : '';
+    const aspectRatio = body.aspectRatio === '9:16' ? '9:16' : '16:9';
+
+    if (!imageBase64.trim()) {
       return res.status(400).json({ error: 'imageBase64 is required.' });
     }
 
-    const validAspectRatio = (aspectRatio === '9:16') ? '9:16' : '16:9';
     const cleanBase64 = imageBase64.replace(/^data:[^;]+;base64,/, '');
 
-    const operation = await client.models.generateVideos({
-      model: 'veo-3.1-fast-generate-preview',
-      prompt: prompt || 'Cinematic fantasy realm sequence with subtle environmental motion and natural lighting',
-      image: {
-        imageBytes: cleanBase64,
-        mimeType: mimeType || 'image/jpeg'
-      },
-      config: {
-        numberOfVideos: 1,
-        resolution: '720p',
-        aspectRatio: validAspectRatio
-      }
-    });
+    const operation = await withGeminiRetry(() =>
+      client.models.generateVideos({
+        model: 'veo-3.1-fast-generate-preview',
+        prompt: prompt || 'Cinematic fantasy realm sequence with subtle environmental motion and natural lighting',
+        image: {
+          imageBytes: cleanBase64,
+          mimeType,
+        },
+        config: {
+          numberOfVideos: 1,
+          resolution: '720p',
+          aspectRatio,
+        },
+      })
+    );
 
     console.log('[Veo] Video generation started:', operation.name);
     return res.json({ operationName: operation.name });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error('[Veo] Error starting video generation:', error);
-    return res.status(500).json({ error: error?.message || 'Failed to start video generation' });
+    const { status, message } = getUpstreamErrorInfo(error, 'Failed to start video generation');
+    return res.status(status).json({ error: message });
   }
 });
 
@@ -89,19 +175,20 @@ app.post('/api/video-status', async (req: Request, res: Response) => {
   try {
     const client = getGenAIClient();
     if (!client) {
-      return res.status(400).json({ error: 'Gemini AI not initialized' });
+      return res.status(503).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
     }
-    const { operationName } = req.body;
-    if (!operationName) {
-      return res.status(400).json({ error: 'operationName is required' });
+    const operationName = typeof req.body?.operationName === 'string' ? req.body.operationName.trim() : '';
+    if (!operationName || operationName.length > 512) {
+      return res.status(400).json({ error: 'Valid operationName is required.' });
     }
     const op = new GenerateVideosOperation();
     op.name = operationName;
-    const updated = await client.operations.getVideosOperation({ operation: op });
+    const updated = await withGeminiRetry(() => client.operations.getVideosOperation({ operation: op }));
     return res.json({ done: !!updated.done, error: updated.error || null });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error('[Veo] Error checking status:', error);
-    return res.status(500).json({ error: error?.message || 'Failed to check status' });
+    const { status, message } = getUpstreamErrorInfo(error, 'Failed to check status');
+    return res.status(status).json({ error: message });
   }
 });
 
@@ -109,12 +196,13 @@ app.post('/api/video-status', async (req: Request, res: Response) => {
 app.post('/api/video-download', async (req: Request, res: Response) => {
   try {
     const client = getGenAIClient();
-    if (!client) {
-      return res.status(400).json({ error: 'Gemini AI not initialized' });
+    const key = process.env.GEMINI_API_KEY?.trim();
+    if (!client || !key) {
+      return res.status(503).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
     }
-    const { operationName } = req.body;
-    if (!operationName) {
-      return res.status(400).json({ error: 'operationName is required' });
+    const operationName = typeof req.body?.operationName === 'string' ? req.body.operationName.trim() : '';
+    if (!operationName || operationName.length > 512) {
+      return res.status(400).json({ error: 'Valid operationName is required.' });
     }
     const op = new GenerateVideosOperation();
     op.name = operationName;
@@ -124,9 +212,14 @@ app.post('/api/video-download', async (req: Request, res: Response) => {
       return res.status(404).json({ error: 'Video URI not ready or generation failed' });
     }
 
-    const key = process.env.GEMINI_API_KEY;
-    const videoRes = await fetch(videoUri, {
-      headers: { 'x-goog-api-key': key || '' }
+    const safeVideoUrl = await assertSafeExternalHttpsUrl(videoUri);
+    const videoHost = safeVideoUrl.hostname.toLowerCase();
+    if (videoHost !== 'generativelanguage.googleapis.com' && !videoHost.endsWith('.googleapis.com')) {
+      return res.status(502).json({ error: 'Unexpected video host returned by upstream operation.' });
+    }
+
+    const videoRes = await fetch(safeVideoUrl.toString(), {
+      headers: { 'x-goog-api-key': key },
     });
     if (!videoRes.ok) {
       throw new Error(`Failed to fetch video stream from Google servers: ${videoRes.statusText}`);
@@ -136,9 +229,10 @@ app.post('/api/video-download', async (req: Request, res: Response) => {
     const arrayBuffer = await videoRes.arrayBuffer();
     const buffer = Buffer.from(arrayBuffer);
     res.end(buffer);
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error('[Veo] Error downloading video:', error);
-    return res.status(500).json({ error: error?.message || 'Failed to download video' });
+    const { status, message } = getUpstreamErrorInfo(error, 'Failed to download video');
+    return res.status(status).json({ error: message });
   }
 });
 
@@ -147,42 +241,57 @@ app.post('/api/generate-image', async (req: Request, res: Response) => {
   try {
     const client = getGenAIClient();
     if (!client) {
-      return res.status(400).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+      return res.status(503).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
     }
 
-    const { prompt, imageBase64, mimeType = 'image/jpeg', aspectRatio = '1:1', imageSize = '1K' } = req.body;
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const prompt = typeof body.prompt === 'string' ? body.prompt.trim().slice(0, 2000) : '';
+    const imageBase64 = typeof body.imageBase64 === 'string' ? body.imageBase64 : '';
+    const mimeType = normalizeImageMimeType(body.mimeType);
+    const aspectRatio =
+      typeof body.aspectRatio === 'string' && ALLOWED_IMAGE_ASPECT_RATIOS.has(body.aspectRatio)
+        ? body.aspectRatio
+        : '1:1';
+    const imageSize =
+      typeof body.imageSize === 'string' && ALLOWED_IMAGE_SIZES.has(body.imageSize)
+        ? body.imageSize
+        : '1K';
+
     if (!prompt) {
       return res.status(400).json({ error: 'prompt is required.' });
     }
 
-    const parts: any[] = [];
-    if (imageBase64) {
+    const parts: Array<{ text: string } | { inlineData: { data: string; mimeType: string } }> = [];
+    if (imageBase64.trim()) {
       const cleanBase64 = imageBase64.replace(/^data:[^;]+;base64,/, '');
       parts.push({
         inlineData: {
           data: cleanBase64,
-          mimeType: mimeType || 'image/jpeg'
-        }
+          mimeType,
+        },
       });
     }
     parts.push({ text: prompt });
 
-    const response = await client.models.generateContent({
-      model: 'gemini-nano-banana-2.1',
-      contents: { parts },
-      config: {
-        imageConfig: {
-          aspectRatio: aspectRatio || '1:1',
-          imageSize: imageSize || '1K'
-        }
-      }
-    });
+    const response = await withGeminiRetry(() =>
+      client.models.generateContent({
+        model: 'gemini-nano-banana-2.1',
+        contents: { parts },
+        config: {
+          imageConfig: {
+            aspectRatio,
+            imageSize,
+          },
+        },
+      })
+    );
 
     let resultImageUrl: string | null = null;
     let resultText = '';
     const candidateParts = response.candidates?.[0]?.content?.parts || [];
     for (const part of candidateParts) {
-      if (part.inlineData) {
+      if ((part as { thought?: boolean }).thought) continue;
+      if (part.inlineData?.data) {
         resultImageUrl = `data:${part.inlineData.mimeType || 'image/png'};base64,${part.inlineData.data}`;
       } else if (part.text) {
         resultText += part.text;
@@ -194,9 +303,10 @@ app.post('/api/generate-image', async (req: Request, res: Response) => {
     }
 
     return res.json({ imageUrl: resultImageUrl, text: resultText });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error('[ImageStudio] Error generating image:', error);
-    return res.status(500).json({ error: error?.message || 'Failed to generate image' });
+    const { status, message } = getUpstreamErrorInfo(error, 'Failed to generate image');
+    return res.status(status).json({ error: message });
   }
 });
 
@@ -387,16 +497,155 @@ app.post('/api/import-glb-url', async (req: Request, res: Response) => {
   }
 });
 
-// Static assets route for GLB models & images
+// Static assets route for GLB models, images & audio
 const staticOptions = {
   setHeaders: (res: Response, filePath: string) => {
-    if (filePath.endsWith('.glb')) {
+    const lower = filePath.toLowerCase();
+    if (lower.endsWith('.glb')) {
       res.setHeader('Content-Type', 'model/gltf-binary');
-    } else if (filePath.endsWith('.wasm')) {
+    } else if (lower.endsWith('.wasm')) {
       res.setHeader('Content-Type', 'application/wasm');
+    } else if (lower.endsWith('.m4a') || lower.endsWith('.mp4')) {
+      res.setHeader('Content-Type', 'audio/mp4');
+      res.setHeader('Accept-Ranges', 'bytes');
+    } else if (lower.endsWith('.mp3')) {
+      res.setHeader('Content-Type', 'audio/mpeg');
+      res.setHeader('Accept-Ranges', 'bytes');
+    } else if (lower.endsWith('.ogg')) {
+      res.setHeader('Content-Type', 'audio/ogg');
+      res.setHeader('Accept-Ranges', 'bytes');
+    } else if (lower.endsWith('.wav')) {
+      res.setHeader('Content-Type', 'audio/wav');
+      res.setHeader('Accept-Ranges', 'bytes');
     }
   }
 };
+
+const SUNO_SHARE_URL = 'https://suno.com/s/0FN9i4DgSc0hoN3w';
+const SUNO_FALLBACK_STREAM_URL = 'https://d2lwuy8qc234o3.cloudfront.net/1/clip/860e838c-93f0-4bfe-9c6d-caab105ca950.m4a';
+let cachedSunoAudioUrl: string | null = null;
+let cachedSunoAudioAt = 0;
+
+function isAllowedSunoAudioHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return (
+    host === 'suno.com' ||
+    host.endsWith('.suno.com') ||
+    host.endsWith('.suno.ai') ||
+    host.endsWith('.cloudfront.net')
+  );
+}
+
+async function resolveSunoStreamUrl(): Promise<string> {
+  const now = Date.now();
+  if (cachedSunoAudioUrl && now - cachedSunoAudioAt < 60 * 60 * 1000) {
+    return cachedSunoAudioUrl;
+  }
+
+  try {
+    const shareRes = await fetch(SUNO_SHARE_URL, {
+      method: 'GET',
+      redirect: 'follow',
+      signal: AbortSignal.timeout(10000),
+      headers: {
+        'User-Agent': 'EmpireOfTheRisingTowers-AudioLoader/1.0',
+        Accept: 'text/html,application/xhtml+xml,*/*;q=0.8',
+      },
+    });
+    if (shareRes.ok) {
+      const html = await shareRes.text();
+      const ogAudioMatch = html.match(/<meta[^>]+property=["']og:audio(?::secure_url)?["'][^>]+content=["']([^"']+)["']/i);
+      const rawMatches = [
+        ...(ogAudioMatch?.[1] ? [ogAudioMatch[1]] : []),
+        ...[
+          ...html.matchAll(/https:\/\/[a-zA-Z0-9.-]+(?:\.cloudfront\.net|\.suno\.ai|\.suno\.com)\/[^"'\s<>\\]+\.(?:m4a|mp3)/gi),
+        ].map((m) => m[0]),
+      ];
+
+      const filtered = rawMatches
+        .filter((u) => !/\/sil-\d+\./i.test(u))
+        .sort((a, b) => {
+          const score = (u: string) => (u.includes('/clip/') ? 2 : 0) + (u.toLowerCase().endsWith('.m4a') ? 1 : 0);
+          return score(b) - score(a);
+        });
+
+      for (const candidate of filtered) {
+        try {
+          const parsed = await assertSafeExternalHttpsUrl(candidate);
+          if (isAllowedSunoAudioHost(parsed.hostname)) {
+            cachedSunoAudioUrl = parsed.toString();
+            cachedSunoAudioAt = now;
+            return cachedSunoAudioUrl;
+          }
+        } catch {
+          // Try next candidate
+        }
+      }
+    }
+  } catch {
+    // Fall through to known resolved CDN stream
+  }
+
+  return SUNO_FALLBACK_STREAM_URL;
+}
+
+app.get('/api/bgm/suno-theme', async (req: Request, res: Response) => {
+  const localAudioPath = path.join(__dirname, 'public/assets/audio/bell_flute_war_theme.m4a');
+
+  try {
+    const streamUrl = await resolveSunoStreamUrl();
+    const safeUrl = await assertSafeExternalHttpsUrl(streamUrl);
+    if (!isAllowedSunoAudioHost(safeUrl.hostname)) {
+      throw new Error('Disallowed audio host');
+    }
+
+    const upstreamHeaders: Record<string, string> = {
+      'User-Agent': 'EmpireOfTheRisingTowers-AudioLoader/1.0',
+      Accept: 'audio/mp4,audio/mpeg,audio/*;q=0.9,*/*;q=0.5',
+    };
+    if (typeof req.headers.range === 'string' && /^bytes=\d*-\d*$/i.test(req.headers.range.trim())) {
+      upstreamHeaders.Range = req.headers.range.trim();
+    }
+
+    const upstreamRes = await fetch(safeUrl.toString(), {
+      method: req.method === 'HEAD' ? 'HEAD' : 'GET',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(15000),
+      headers: upstreamHeaders,
+    });
+
+    if (!upstreamRes.ok && upstreamRes.status !== 206) {
+      throw new Error(`Upstream Suno CDN returned HTTP ${upstreamRes.status}`);
+    }
+
+    const contentType = upstreamRes.headers.get('content-type') || 'audio/mp4';
+    const contentLength = upstreamRes.headers.get('content-length');
+    const contentRange = upstreamRes.headers.get('content-range');
+    const acceptRanges = upstreamRes.headers.get('accept-ranges') || 'bytes';
+
+    res.status(upstreamRes.status);
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Accept-Ranges', acceptRanges);
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    if (contentLength) res.setHeader('Content-Length', contentLength);
+    if (contentRange) res.setHeader('Content-Range', contentRange);
+
+    if (req.method === 'HEAD') {
+      return res.end();
+    }
+
+    const arrayBuf = await upstreamRes.arrayBuffer();
+    return res.end(Buffer.from(arrayBuf));
+  } catch (err) {
+    if (fs.existsSync(localAudioPath)) {
+      res.setHeader('Content-Type', 'audio/mp4');
+      res.setHeader('Accept-Ranges', 'bytes');
+      return res.sendFile(localAudioPath);
+    }
+    console.error('[BGM Proxy] Unable to load Suno theme:', err);
+    return res.status(502).json({ error: 'Unable to stream background music.' });
+  }
+});
 const apkDir = path.join(__dirname, 'android-apk');
 
 function resolveLocalApkInfo() {
@@ -503,11 +752,11 @@ app.get('/api/health', (_req: Request, res: Response) => {
   res.json({ status: 'ok' });
 });
 
-// In development, mount Vite dev server as middleware with HMR disabled (avoids port 24678 conflicts)
-if (process.env.NODE_ENV !== 'production') {
-  const viteReady = (async () => {
+async function startServer() {
+  // In development, mount Vite dev server as middleware with HMR disabled (avoids port 24678 conflicts)
+  if (process.env.NODE_ENV !== 'production') {
     const { createServer } = await import('vite');
-    return createServer({
+    const vite = await createServer({
       server: {
         middlewareMode: true,
         hmr: false,
@@ -515,25 +764,21 @@ if (process.env.NODE_ENV !== 'production') {
       },
       appType: 'spa',
     });
-  })();
+    app.use(vite.middlewares);
+  } else {
+    // In production, serve built dist files
+    app.use(express.static(path.join(__dirname, 'dist'), staticOptions));
+    app.get('*', (_req: Request, res: Response) => {
+      res.sendFile(path.join(__dirname, 'dist', 'index.html'));
+    });
+  }
 
-  viteReady.catch((err) => {
-    console.error('[Vite] Failed to initialize middleware:', err);
-  });
-
-  app.use((req: Request, res: Response, next: NextFunction) => {
-    viteReady
-      .then((vite) => vite.middlewares(req, res, next))
-      .catch(next);
-  });
-} else {
-  // In production, serve built dist files
-  app.use(express.static(path.join(__dirname, 'dist'), staticOptions));
-  app.get('*', (req: Request, res: Response) => {
-    res.sendFile(path.join(__dirname, 'dist', 'index.html'));
+  app.listen(PORT, HOST, () => {
+    console.log(`Himalayan Realms server running at http://${HOST}:${PORT}/`);
   });
 }
 
-app.listen(PORT, HOST, () => {
-  console.log(`Himalayan Realms server running at http://${HOST}:${PORT}/`);
+startServer().catch((err) => {
+  console.error('[Server] Fatal startup error:', err);
+  process.exit(1);
 });

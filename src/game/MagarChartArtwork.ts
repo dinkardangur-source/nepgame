@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { TroopLevel } from './NepaleseBalanceConfig';
 
-export const MAGAR_CHART_IMAGE_URL = '/assets/aistudio/Magar_Warrior_Progression_Chart_55c15772.png';
+export const MAGAR_CHART_IMAGE_URL = '/assets/aistudio/Magar_Warrior_Progression_Chart_55c15772.webp';
 
 export type MagarChartPart = 'warrior' | 'weapon' | 'shield' | 'armor';
 

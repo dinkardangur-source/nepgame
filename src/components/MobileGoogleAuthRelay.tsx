@@ -64,7 +64,14 @@ export const MobileGoogleAuthRelay: React.FC = () => {
           <img
             src={royalCrestImg}
             alt="Empire of the Rising Towers Crest"
-            style={{ width: '68px', height: '68px', borderRadius: '15px', objectFit: 'cover' }}
+            style={{
+              width: '74px',
+              height: '74px',
+              borderRadius: '10px',
+              objectFit: 'contain',
+              background: '#0a0e14',
+              border: '1px solid rgba(250, 204, 21, 0.34)',
+            }}
           />
         </div>
         <h1 className="kg-card-title" style={{ fontSize: '20px', marginBottom: '6px' }}>

@@ -17,6 +17,7 @@ import {
   AllianceShrineRuleStatus,
   CalculatedBonuses,
   GameBalanceConfig,
+  HospitalQueueItem,
   InfantryGearState,
   NEPALESE_HEROES,
   PlayerAllianceIdentity,
@@ -98,6 +99,9 @@ interface MapNavigationUIProps {
   balanceConfig: GameBalanceConfig;
   bonuses: CalculatedBonuses;
   troopInventory: TroopInventory;
+  woundedInventory?: TroopInventory;
+  hospitalQueue?: HospitalQueueItem[];
+  onHealWounded?: (classId?: TroopClassId, level?: TroopLevel) => void;
   activeMarches: ActiveMarch[];
   activeMarchesCount: number;
   battleReportsCount: number;
@@ -246,6 +250,9 @@ export const MapNavigationUI: React.FC<MapNavigationUIProps> = ({
   balanceConfig,
   bonuses,
   troopInventory,
+  woundedInventory,
+  hospitalQueue,
+  onHealWounded,
   activeMarches,
   activeMarchesCount,
   battleReportsCount,
@@ -307,6 +314,40 @@ export const MapNavigationUI: React.FC<MapNavigationUIProps> = ({
   useEffect(() => {
     return soundEngine.subscribe(setAudioSettings);
   }, []);
+
+  const woundedSummary = useMemo(() => {
+    const levels: TroopLevel[] = [1, 2, 3, 4, 5];
+    let infantry = 0;
+    let archer = 0;
+    let cavalry = 0;
+    if (woundedInventory) {
+      for (const lv of levels) {
+        infantry += woundedInventory.infantry?.[lv] || 0;
+        archer += woundedInventory.archer?.[lv] || 0;
+        cavalry += woundedInventory.cavalry?.[lv] || 0;
+      }
+    }
+    const totalWounded = infantry + archer + cavalry;
+    let totalHealing = 0;
+    let maxHealCompletesAt = 0;
+    if (hospitalQueue && hospitalQueue.length > 0) {
+      for (let i = 0; i < hospitalQueue.length; i++) {
+        const hq = hospitalQueue[i];
+        totalHealing += hq.count || 0;
+        if (hq.completesAt > maxHealCompletesAt) {
+          maxHealCompletesAt = hq.completesAt;
+        }
+      }
+    }
+    return {
+      totalWounded,
+      infantry,
+      archer,
+      cavalry,
+      totalHealing,
+      maxHealCompletesAt,
+    };
+  }, [woundedInventory, hospitalQueue]);
 
   // Android / PWA Install & Offline Status
   const { isInstallable, isInstalled, isIOS, isAndroid, install: installPWA } = usePWAInstall();
@@ -2096,6 +2137,135 @@ export const MapNavigationUI: React.FC<MapNavigationUIProps> = ({
             </svg>
           </button>
         </div>
+
+        {/* Injured Troops Badge Below X & Y Axis and Directly Above Troops Marching */}
+        {(woundedSummary.totalWounded > 0 || woundedSummary.totalHealing > 0) && (
+          <button
+            type="button"
+            onClick={() => {
+              if (woundedSummary.totalWounded > 0) {
+                onHealWounded?.();
+              } else {
+                onOpenCommandHub('barracks');
+              }
+            }}
+            style={{
+              minHeight: '40px',
+              padding: '5px 9px',
+              borderRadius: '7px',
+              background:
+                woundedSummary.totalWounded > 0
+                  ? 'linear-gradient(180deg, rgba(127, 29, 29, 0.94), rgba(69, 10, 10, 0.96))'
+                  : 'linear-gradient(180deg, rgba(6, 78, 59, 0.94), rgba(2, 44, 34, 0.96))',
+              borderTop:
+                woundedSummary.totalWounded > 0
+                  ? '1.5px solid #f87171'
+                  : '1.5px solid #34d399',
+              borderLeft:
+                woundedSummary.totalWounded > 0
+                  ? '1.5px solid #f87171'
+                  : '1.5px solid #34d399',
+              borderRight:
+                woundedSummary.totalWounded > 0
+                  ? '1.5px solid #f87171'
+                  : '1.5px solid #34d399',
+              borderBottom:
+                woundedSummary.totalWounded > 0
+                  ? '3px solid #450a0a'
+                  : '3px solid #022c22',
+              boxShadow: '0 4px 12px rgba(0, 0, 0, 0.68)',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '7px',
+              cursor: 'pointer',
+              color: '#f8fafc',
+              textAlign: 'left',
+            }}
+            title={
+              woundedSummary.totalWounded > 0
+                ? `Injured Troops — Infantry: ${woundedSummary.infantry.toLocaleString()}, Archers: ${woundedSummary.archer.toLocaleString()}, Cavalry: ${woundedSummary.cavalry.toLocaleString()} · Click to Heal All`
+                : `Royal Hospital Healing ${woundedSummary.totalHealing.toLocaleString()} Troops · Click to view Hospital`
+            }
+          >
+            <span
+              style={{
+                width: '22px',
+                height: '22px',
+                borderRadius: '5px',
+                background:
+                  woundedSummary.totalWounded > 0
+                    ? 'rgba(220, 38, 38, 0.85)'
+                    : 'rgba(5, 150, 105, 0.85)',
+                border:
+                  woundedSummary.totalWounded > 0
+                    ? '1px solid #fecaca'
+                    : '1px solid #a7f3d0',
+                display: 'grid',
+                placeItems: 'center',
+                flexShrink: 0,
+              }}
+            >
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <rect x="6.25" y="2" width="3.5" height="12" rx="0.8" fill="#ffffff" />
+                <rect x="2" y="6.25" width="12" height="3.5" rx="0.8" fill="#ffffff" />
+              </svg>
+            </span>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '1px', minWidth: 0 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '5px', whiteSpace: 'nowrap' }}>
+                <span
+                  style={{
+                    font: "800 10.5px 'Barlow Condensed', sans-serif",
+                    letterSpacing: '0.04em',
+                    color: woundedSummary.totalWounded > 0 ? '#fecaca' : '#a7f3d0',
+                    lineHeight: 1,
+                  }}
+                >
+                  {woundedSummary.totalWounded > 0 ? 'INJURED TROOPS' : 'HOSPITAL HEALING'}
+                </span>
+                <span
+                  style={{
+                    font: "800 12px 'Barlow Condensed', sans-serif",
+                    fontVariantNumeric: 'tabular-nums',
+                    color: '#fef08a',
+                    lineHeight: 1,
+                  }}
+                >
+                  {(woundedSummary.totalWounded > 0
+                    ? woundedSummary.totalWounded
+                    : woundedSummary.totalHealing
+                  ).toLocaleString()}
+                </span>
+              </div>
+
+              <div
+                style={{
+                  font: "700 9.5px 'Barlow Condensed', sans-serif",
+                  fontVariantNumeric: 'tabular-nums',
+                  color: woundedSummary.totalWounded > 0 ? '#fde68a' : '#d1fae5',
+                  letterSpacing: '0.02em',
+                  lineHeight: 1.05,
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {woundedSummary.totalWounded > 0 ? (
+                  woundedSummary.totalHealing > 0 ? (
+                    <>
+                      Click to Heal · +{woundedSummary.totalHealing.toLocaleString()} Healing (
+                      <SimCountdownText targetMs={woundedSummary.maxHealCompletesAt} format="mmss" />)
+                    </>
+                  ) : (
+                    'Click to Heal All'
+                  )
+                ) : (
+                  <>
+                    Recovering · <SimCountdownText targetMs={woundedSummary.maxHealCompletesAt} format="mmss" />
+                  </>
+                )}
+              </div>
+            </div>
+          </button>
+        )}
 
         {/* March Icon Queue Directly Below X & Y Axis */}
         {activeMarches.length > 0 && (
@@ -5799,7 +5969,7 @@ export const MapNavigationUI: React.FC<MapNavigationUIProps> = ({
                 {/* Music Volume Slider */}
                 <label style={{ display: 'flex', flexDirection: 'column', gap: '4px', opacity: audioSettings.musicEnabled ? 1 : 0.5 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '11.5px', color: '#e2e8f0' }}>
-                    <span style={{ fontWeight: 600 }}>Strings, Flutes &amp; War Drums Music</span>
+                    <span style={{ fontWeight: 600 }}>{soundEngine.getActiveMusicTitle()} (Background Music)</span>
                     <span style={{ font: "700 12px 'Barlow Condensed', sans-serif", color: '#fde047', fontVariantNumeric: 'tabular-nums' }}>
                       {Math.round(audioSettings.musicVolume * 100)}%
                     </span>

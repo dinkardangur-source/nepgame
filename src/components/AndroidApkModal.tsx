@@ -147,12 +147,13 @@ export const AndroidApkModal: React.FC<AndroidApkModalProps> = ({
               src={royalCrestImg}
               alt="Empire of the Rising Towers Crest"
               style={{
-                width: '46px',
-                height: '46px',
-                borderRadius: '11px',
-                objectFit: 'cover',
+                width: '48px',
+                height: '48px',
+                borderRadius: '8px',
+                objectFit: 'contain',
                 flexShrink: 0,
                 background: '#0a0e14',
+                border: '1px solid rgba(250, 204, 21, 0.32)',
               }}
             />
             <div style={{ minWidth: 0 }}>

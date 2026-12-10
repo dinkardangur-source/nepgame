@@ -84,7 +84,7 @@ export const MONSTER_ART_CONFIGS: Record<MonsterArchetypeKey, MonsterArtConfig> 
   goblin: {
     key: 'goblin',
     label: 'Golden Goblin',
-    imageUrl: '/assets/aistudio/Golden_Goblin_with_Treasure_Sack_3d6e0643.png',
+    imageUrl: '/assets/aistudio/Golden_Goblin_with_Treasure_Sack_3d6e0643.webp',
     spriteHeight: 6.6,
     initialAspect: 0.88,
     auraHex: 0xfacc15,
@@ -100,7 +100,7 @@ export const MONSTER_ART_CONFIGS: Record<MonsterArchetypeKey, MonsterArtConfig> 
   skeleton: {
     key: 'skeleton',
     label: 'Skeleton',
-    imageUrl: '/assets/aistudio/Armored_Skeleton_Knight_with_Glowing_Eyes_8d07613d.png',
+    imageUrl: '/assets/aistudio/Armored_Skeleton_Knight_with_Glowing_Eyes_8d07613d.webp',
     spriteHeight: 7.2,
     initialAspect: 0.84,
     auraHex: 0xdc2626,
@@ -116,7 +116,7 @@ export const MONSTER_ART_CONFIGS: Record<MonsterArchetypeKey, MonsterArtConfig> 
   orc: {
     key: 'orc',
     label: 'Orc',
-    imageUrl: '/assets/aistudio/Fierce_Orc_Warrior_with_Branch_Club_2d06f5eb.png',
+    imageUrl: '/assets/aistudio/Fierce_Orc_Warrior_with_Branch_Club_2d06f5eb.webp',
     spriteHeight: 7.8,
     initialAspect: 0.96,
     auraHex: 0xea580c,
@@ -132,7 +132,7 @@ export const MONSTER_ART_CONFIGS: Record<MonsterArchetypeKey, MonsterArtConfig> 
   death_knight: {
     key: 'death_knight',
     label: 'Death Knight',
-    imageUrl: '/assets/aistudio/Icy_Lich_King_with_Runeblade_ff11a57c.png',
+    imageUrl: '/assets/aistudio/Icy_Lich_King_with_Runeblade_ff11a57c.webp',
     spriteHeight: 8.9,
     initialAspect: 0.86,
     auraHex: 0x38bdf8,
@@ -148,7 +148,7 @@ export const MONSTER_ART_CONFIGS: Record<MonsterArchetypeKey, MonsterArtConfig> 
   boss: {
     key: 'boss',
     label: 'Drago',
-    imageUrl: '/assets/aistudio/Spectral_Bone_Dragon_Unleashed_b4e1a44d.png',
+    imageUrl: '/assets/aistudio/Spectral_Bone_Dragon_Unleashed_b4e1a44d.webp',
     spriteHeight: 10.6,
     initialAspect: 1.38,
     auraHex: 0xa855f7,

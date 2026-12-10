@@ -156,7 +156,7 @@ export class CameraController {
     const aspect = w / h;
     const halfH = this.BASE_ORTHO_HALF_HEIGHT / Math.max(0.01, this.zoom);
     const halfW = halfH * aspect;
-    this.camera = new THREE.OrthographicCamera(-halfW, halfW, halfH, -halfH, -4000, 16000);
+    this.camera = new THREE.OrthographicCamera(-halfW, halfW, halfH, -halfH, -1600, 15200);
     this.domElement.style.touchAction = 'none';
     this.domElement.style.userSelect = 'none';
     (this.domElement.style as unknown as Record<string, string>).webkitUserSelect = 'none';
@@ -672,14 +672,25 @@ export class CameraController {
     this.activeKeys.delete(e.code);
   };
 
+  private lastResizeW = 0;
+  private lastResizeH = 0;
+
   private onWindowResize = () => {
     if (!this.domElement) return;
     const w = this.domElement.clientWidth;
     const h = this.domElement.clientHeight;
     if (w <= 0 || h <= 0) return;
+    if (w === this.lastResizeW && h === this.lastResizeH) return;
+    this.syncAfterContainerResize(w, h);
+  };
+
+  public syncAfterContainerResize(w: number, h: number) {
+    if (w <= 0 || h <= 0) return;
+    this.lastResizeW = w;
+    this.lastResizeH = h;
     this.syncZoomBounds();
     this.syncOrthographicFrustum(w, h);
-  };
+  }
 
   private syncOrthographicFrustum(w: number, h: number) {
     const aspect = Math.max(0.25, w / Math.max(1, h));

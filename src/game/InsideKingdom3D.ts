@@ -4075,7 +4075,7 @@ export class InsideKingdom3D {
           const rush01 = Math.min(1, battleElapsed / 1.8);
           px = u.homeX - u.rankSide * (rush01 * rushSpan);
         } else if (battleElapsed < 5.75) {
-          px = u.homeX - u.rankSide * rushSpan + Math.sin(elapsed * 14 + u.phase) * 0.22;
+          px = u.homeX - u.rankSide * rushSpan + (u.cavalryRig ? 0 : Math.sin(elapsed * 14 + u.phase) * 0.22);
         } else {
           const ret01 = Math.min(1, (battleElapsed - 5.75) / 1.8);
           px = u.homeX - u.rankSide * (rushSpan * (1 - ret01));

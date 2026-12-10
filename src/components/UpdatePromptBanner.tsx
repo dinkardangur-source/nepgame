@@ -69,12 +69,13 @@ export const UpdatePromptBanner: React.FC = () => {
           src={royalCrestImg}
           alt="Empire of the Rising Towers Crest"
           style={{
-            width: '44px',
-            height: '44px',
-            borderRadius: '10px',
-            objectFit: 'cover',
+            width: '46px',
+            height: '46px',
+            borderRadius: '8px',
+            objectFit: 'contain',
             flexShrink: 0,
             background: '#0a0e14',
+            border: '1px solid rgba(250, 204, 21, 0.32)',
           }}
         />
         <div style={{ flex: 1, minWidth: 0 }}>

@@ -6,15 +6,29 @@ import sharp from 'sharp';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
 const imgAssetsDir = path.join(rootDir, 'src', 'assets', 'images');
-const srcCrestPath = path.join(imgAssetsDir, 'royal_crest_master.png');
-const srcFortressPath = path.join(imgAssetsDir, 'login_himalayan_fortress_1795507273124.jpg');
+const attachedBrandPath = path.join(
+  rootDir,
+  'public',
+  'assets',
+  'aistudio',
+  'Empire_of_the_Rising_Towers_9d5f781a.png'
+);
+const masterCrestPath = path.join(imgAssetsDir, 'royal_crest_master.webp');
+const srcFortressPath = path.join(imgAssetsDir, 'login_fortress_opt.webp');
 const publicDir = path.join(rootDir, 'public');
 const resDir = path.join(rootDir, 'android', 'app', 'src', 'main', 'res');
 
 const BG_COLOR = { r: 10, g: 14, b: 20, alpha: 1 }; // #0a0e14
 const BG_HEX = '#0a0e14';
 
-function createRoundedRectMask(size, radiusRatio = 0.21) {
+function resolveSourceCrestPath() {
+  if (fs.existsSync(attachedBrandPath)) {
+    return attachedBrandPath;
+  }
+  return masterCrestPath;
+}
+
+function createRoundedRectMask(size, radiusRatio = 0.06) {
   const r = Math.max(2, Math.round(size * radiusRatio));
   const svg = `
     <svg width="${size}" height="${size}" xmlns="http://www.w3.org/2000/svg">
@@ -36,43 +50,46 @@ function createCircleClipMask(size) {
 }
 
 /**
- * Extracts the inner rounded-square royal crest cleanly (trimming any outer screenshot margin),
- * upscales cleanly with lanczos3, and clips outer corner pixels so edges sit seamlessly on #0a0e14.
+ * Resizes the full brand artwork preserving the complete composition with minimal edge crop
+ * using 'contain' on the obsidian canvas color, optionally applying a subtle corner radius.
  */
-async function extractCleanCrestSquare(targetSize, { roundCornerClip = true } = {}) {
-  const meta = await sharp(srcCrestPath).metadata();
-  const w = meta.width || 140;
-  const h = meta.height || 136;
+async function extractFullCrestSquare(
+  srcPath,
+  targetSize,
+  { roundCornerRatio = 0, edgeTrimRatio = 0 } = {}
+) {
+  const meta = await sharp(srcPath).metadata();
+  const w = meta.width || targetSize;
+  const h = meta.height || targetSize;
 
-  // For the 140x136 master badge, the gold squircle rim spans x: 9..131, y: 7..129 (123x123).
-  const isDefaultMaster = w === 140 && h === 136;
-  const cropBox = isDefaultMaster
-    ? { left: 9, top: 7, width: 123, height: 123 }
-    : (() => {
-        const side = Math.min(w, h);
-        const trim = Math.round(side * 0.05);
-        const dim = Math.max(32, side - trim * 2);
-        return {
-          left: Math.floor((w - dim) / 2),
-          top: Math.floor((h - dim) / 2),
-          width: dim,
-          height: dim,
-        };
-      })();
+  let pipeline = sharp(srcPath);
+  if (edgeTrimRatio > 0) {
+    const trimX = Math.round(w * edgeTrimRatio);
+    const trimY = Math.round(h * edgeTrimRatio);
+    pipeline = pipeline.extract({
+      left: trimX,
+      top: trimY,
+      width: Math.max(16, w - trimX * 2),
+      height: Math.max(16, h - trimY * 2),
+    });
+  }
 
-  let pipeline = sharp(srcCrestPath)
-    .extract(cropBox)
-    .resize(targetSize, targetSize, { fit: 'cover', kernel: sharp.kernel.lanczos3 })
+  pipeline = pipeline
+    .resize(targetSize, targetSize, {
+      fit: 'contain',
+      background: BG_COLOR,
+      kernel: sharp.kernel.lanczos3,
+    })
     .ensureAlpha();
 
   if (targetSize >= 64) {
-    pipeline = pipeline.sharpen({ sigma: 0.6, m1: 0.4, m2: 1.2 });
+    pipeline = pipeline.sharpen({ sigma: 0.55, m1: 0.35, m2: 1.1 });
   }
 
   let buf = await pipeline.png().toBuffer();
 
-  if (roundCornerClip) {
-    const mask = createRoundedRectMask(targetSize, 0.215);
+  if (roundCornerRatio > 0) {
+    const mask = createRoundedRectMask(targetSize, roundCornerRatio);
     buf = await sharp(buf)
       .composite([{ input: mask, blend: 'dest-in' }])
       .png()
@@ -83,12 +100,21 @@ async function extractCleanCrestSquare(targetSize, { roundCornerClip = true } = 
 }
 
 async function renderCrestOnBackground(
+  srcPath,
   size,
-  crestScale = 0.94,
-  { transparent = false, circleClip = false, format = 'png', quality = 90 } = {}
+  crestScale = 1.0,
+  {
+    transparent = false,
+    circleClip = false,
+    roundCornerRatio = 0,
+    format = 'png',
+    quality = 92,
+  } = {}
 ) {
   const crestSize = Math.min(size, Math.max(12, Math.round(size * crestScale)));
-  const crestBuf = await extractCleanCrestSquare(crestSize, { roundCornerClip: true });
+  const crestBuf = await extractFullCrestSquare(srcPath, crestSize, {
+    roundCornerRatio,
+  });
 
   const base = sharp({
     create: {
@@ -117,33 +143,105 @@ async function renderCrestOnBackground(
     if (format === 'webp') {
       return out.webp({ quality, effort: 5 }).toBuffer();
     }
-    return out.png({ compressionLevel: 9, palette: size <= 256 }).toBuffer();
+    if (format === 'jpeg' || format === 'jpg') {
+      return out.jpeg({ quality, mozjpeg: true }).toBuffer();
+    }
+    return out.png({ compressionLevel: 9, palette: size <= 512, quality: 92, effort: 8 }).toBuffer();
   }
   return composited;
 }
 
-async function renderSplash(width, height) {
+async function renderSplash(srcPath, width, height) {
   const shortSide = Math.min(width, height);
-  const crestSize = Math.round(shortSide * 0.56);
-  const crestBuf = await extractCleanCrestSquare(crestSize, { roundCornerClip: true });
+  const crestSize = Math.round(shortSide * 0.58);
+  const crestBuf = await extractFullCrestSquare(srcPath, crestSize, {
+    roundCornerRatio: 0.06,
+  });
 
   const glowSvg = Buffer.from(`
     <svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">
       <defs>
-        <radialGradient id="bgGlow" cx="50%" cy="48%" r="55%">
-          <stop offset="0%" stop-color="#17232c" stop-opacity="1"/>
-          <stop offset="55%" stop-color="#0d131b" stop-opacity="1"/>
+        <radialGradient id="bgGlow" cx="50%" cy="48%" r="58%">
+          <stop offset="0%" stop-color="#1a2736" stop-opacity="1"/>
+          <stop offset="52%" stop-color="#0d131b" stop-opacity="1"/>
           <stop offset="100%" stop-color="${BG_HEX}" stop-opacity="1"/>
+        </radialGradient>
+        <radialGradient id="goldAura" cx="50%" cy="50%" r="36%">
+          <stop offset="0%" stop-color="#facc15" stop-opacity="0.18"/>
+          <stop offset="100%" stop-color="#facc15" stop-opacity="0"/>
         </radialGradient>
       </defs>
       <rect width="${width}" height="${height}" fill="url(#bgGlow)"/>
+      <rect width="${width}" height="${height}" fill="url(#goldAura)"/>
     </svg>
   `);
 
   return sharp(glowSvg)
     .composite([{ input: crestBuf, gravity: 'center' }])
     .removeAlpha()
-    .png({ compressionLevel: 9 })
+    .png({ compressionLevel: 9, palette: true, quality: 90, effort: 7 })
+    .toBuffer();
+}
+
+/**
+ * Generates a widescreen 1200x630 OpenGraph / Twitter social share banner for website publish cards.
+ */
+async function renderSocialShareBanner(srcPath) {
+  const width = 1200;
+  const height = 630;
+  const crestSize = 548;
+
+  let backdropBuf;
+  if (fs.existsSync(srcFortressPath)) {
+    backdropBuf = await sharp(srcFortressPath)
+      .resize(width, height, { fit: 'cover', position: 'center', kernel: sharp.kernel.lanczos3 })
+      .blur(6)
+      .modulate({ brightness: 0.32, saturation: 0.85 })
+      .png()
+      .toBuffer();
+  } else {
+    backdropBuf = await sharp({
+      create: { width, height, channels: 4, background: BG_COLOR },
+    })
+      .png()
+      .toBuffer();
+  }
+
+  const overlaySvg = Buffer.from(`
+    <svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <radialGradient id="scrim" cx="50%" cy="50%" r="65%">
+          <stop offset="0%" stop-color="#172334" stop-opacity="0.25"/>
+          <stop offset="65%" stop-color="#0a0e14" stop-opacity="0.72"/>
+          <stop offset="100%" stop-color="#05080c" stop-opacity="0.92"/>
+        </radialGradient>
+        <radialGradient id="centerGlow" cx="50%" cy="50%" r="34%">
+          <stop offset="0%" stop-color="#facc15" stop-opacity="0.34"/>
+          <stop offset="65%" stop-color="#d97706" stop-opacity="0.1"/>
+          <stop offset="100%" stop-color="#0a0e14" stop-opacity="0"/>
+        </radialGradient>
+      </defs>
+      <rect width="${width}" height="${height}" fill="url(#scrim)"/>
+      <rect width="${width}" height="${height}" fill="url(#centerGlow)"/>
+      <rect x="20" y="20" width="${width - 40}" height="${height - 40}" rx="18" ry="18"
+        fill="none" stroke="#d4b16a" stroke-opacity="0.38" stroke-width="2"/>
+      <rect x="${(width - crestSize) / 2 - 4}" y="${(height - crestSize) / 2 - 4}"
+        width="${crestSize + 8}" height="${crestSize + 8}" rx="22" ry="22"
+        fill="#0a0e14" fill-opacity="0.88" stroke="#facc15" stroke-opacity="0.55" stroke-width="2.5"/>
+    </svg>
+  `);
+
+  const crestBuf = await extractFullCrestSquare(srcPath, crestSize, {
+    roundCornerRatio: 0.036,
+  });
+
+  return sharp(backdropBuf)
+    .composite([
+      { input: overlaySvg },
+      { input: crestBuf, gravity: 'center' },
+    ])
+    .removeAlpha()
+    .jpeg({ quality: 86, mozjpeg: true })
     .toBuffer();
 }
 
@@ -173,19 +271,24 @@ function packPngsAsIco(entries) {
   return Buffer.concat([header, ...dirEntries, ...entries.map((e) => e.data)]);
 }
 
-async function optimizeWebAppImages() {
-  // Tightly framed, featherweight Royal Crest UI asset
+async function optimizeWebAppImages(srcCrestPath) {
+  // High-DPI WebP Royal Crest UI asset preserving the full square artwork
   fs.writeFileSync(
     path.join(imgAssetsDir, 'royal_crest_ui.webp'),
-    await renderCrestOnBackground(256, 0.96, { format: 'webp', quality: 92 })
+    await renderCrestOnBackground(srcCrestPath, 512, 1.0, {
+      roundCornerRatio: 0,
+      format: 'webp',
+      quality: 92,
+    })
   );
 
   // Compressed login fortress scene
-  if (fs.existsSync(srcFortressPath)) {
+  const outFortressPath = path.join(imgAssetsDir, 'login_fortress_opt.webp');
+  if (fs.existsSync(srcFortressPath) && path.resolve(srcFortressPath) !== path.resolve(outFortressPath)) {
     await sharp(srcFortressPath)
       .resize({ width: 1280, withoutEnlargement: true, kernel: sharp.kernel.lanczos3 })
       .webp({ quality: 80, effort: 5 })
-      .toFile(path.join(imgAssetsDir, 'login_fortress_opt.webp'));
+      .toFile(outFortressPath);
   }
 
   // Lightweight hero portrait WebPs
@@ -208,16 +311,17 @@ async function optimizeWebAppImages() {
 }
 
 async function main() {
+  const srcCrestPath = resolveSourceCrestPath();
   if (!fs.existsSync(srcCrestPath)) {
     throw new Error(`Missing source crest artwork at ${srcCrestPath}`);
   }
 
-  await optimizeWebAppImages();
+  await optimizeWebAppImages(srcCrestPath);
 
-  // 1. Web & PWA Icons (public/)
-  const favicon16 = await renderCrestOnBackground(16, 0.98);
-  const favicon32 = await renderCrestOnBackground(32, 0.98);
-  const favicon48 = await renderCrestOnBackground(48, 0.96);
+  // 1. Web Favicons, Boot Crest, PWA Icons & Website Social Publish Cards (public/)
+  const favicon16 = await renderCrestOnBackground(srcCrestPath, 16, 1.0);
+  const favicon32 = await renderCrestOnBackground(srcCrestPath, 32, 1.0);
+  const favicon48 = await renderCrestOnBackground(srcCrestPath, 48, 1.0);
   const icoBuffer = packPngsAsIco([
     { size: 16, data: favicon16 },
     { size: 32, data: favicon32 },
@@ -227,18 +331,36 @@ async function main() {
   fs.writeFileSync(path.join(publicDir, 'favicon-32x32.png'), favicon32);
   fs.writeFileSync(path.join(publicDir, 'favicon.ico'), icoBuffer);
   fs.writeFileSync(path.join(rootDir, 'favicon.ico'), icoBuffer);
-  fs.writeFileSync(path.join(publicDir, 'apple-touch-icon.png'), await renderCrestOnBackground(180, 0.92));
-  fs.writeFileSync(path.join(publicDir, 'pwa-192x192.png'), await renderCrestOnBackground(192, 0.94));
-  fs.writeFileSync(path.join(publicDir, 'pwa-512x512.png'), await renderCrestOnBackground(512, 0.94));
-  // Maskable icon preserves ~14% safe-zone padding on all sides (0.72 centered on #0a0e14)
+  fs.writeFileSync(
+    path.join(publicDir, 'apple-touch-icon.png'),
+    await renderCrestOnBackground(srcCrestPath, 180, 0.96)
+  );
+  fs.writeFileSync(
+    path.join(publicDir, 'pwa-192x192.png'),
+    await renderCrestOnBackground(srcCrestPath, 192, 0.98)
+  );
+  fs.writeFileSync(
+    path.join(publicDir, 'pwa-512x512.png'),
+    await renderCrestOnBackground(srcCrestPath, 512, 0.98)
+  );
+  // Maskable icon keeps ~11% safe-zone margin on all sides so OS circles/squircles keep flags & spire intact
   fs.writeFileSync(
     path.join(publicDir, 'pwa-maskable-512x512.png'),
-    await renderCrestOnBackground(512, 0.72, { transparent: false })
+    await renderCrestOnBackground(srcCrestPath, 512, 0.78, {
+      transparent: false,
+      roundCornerRatio: 0.06,
+    })
   );
   // Compact boot crest image for index.html splash screen
   fs.writeFileSync(
     path.join(publicDir, 'boot-crest.png'),
-    await renderCrestOnBackground(256, 0.96)
+    await renderCrestOnBackground(srcCrestPath, 256, 1.0)
+  );
+  // OpenGraph / Twitter widescreen card & square logo for website publishing
+  fs.writeFileSync(path.join(publicDir, 'og-share.jpg'), await renderSocialShareBanner(srcCrestPath));
+  fs.writeFileSync(
+    path.join(publicDir, 'og-logo.png'),
+    await renderCrestOnBackground(srcCrestPath, 512, 0.98)
   );
 
   // 2. Android Mipmap Launcher Icons
@@ -253,14 +375,24 @@ async function main() {
   for (const { dir, icon, fg } of mipmapSizes) {
     const outDir = path.join(resDir, dir);
     fs.mkdirSync(outDir, { recursive: true });
-    fs.writeFileSync(path.join(outDir, 'ic_launcher.png'), await renderCrestOnBackground(icon, 0.94));
+    fs.writeFileSync(
+      path.join(outDir, 'ic_launcher.png'),
+      await renderCrestOnBackground(srcCrestPath, icon, 0.96, { roundCornerRatio: 0.08 })
+    );
     fs.writeFileSync(
       path.join(outDir, 'ic_launcher_round.png'),
-      await renderCrestOnBackground(icon, 0.8, { transparent: false, circleClip: true })
+      await renderCrestOnBackground(srcCrestPath, icon, 0.72, {
+        transparent: false,
+        circleClip: true,
+        roundCornerRatio: 0.08,
+      })
     );
     fs.writeFileSync(
       path.join(outDir, 'ic_launcher_foreground.png'),
-      await renderCrestOnBackground(fg, 0.64, { transparent: true })
+      await renderCrestOnBackground(srcCrestPath, fg, 0.68, {
+        transparent: true,
+        roundCornerRatio: 0.07,
+      })
     );
   }
 
@@ -282,10 +414,10 @@ async function main() {
   for (const { dir, w, h } of splashes) {
     const outDir = path.join(resDir, dir);
     fs.mkdirSync(outDir, { recursive: true });
-    fs.writeFileSync(path.join(outDir, 'splash.png'), await renderSplash(w, h));
+    fs.writeFileSync(path.join(outDir, 'splash.png'), await renderSplash(srcCrestPath, w, h));
   }
 
-  console.log('[generate-brand-icons] Generated all web, PWA, UI, Android mipmap, and splash icons from royal_crest_master.png.');
+  console.log(`[generate-brand-icons] Generated all web, PWA, social share, UI, Android mipmap, and splash assets from ${path.relative(rootDir, srcCrestPath)}.`);
 }
 
 main().catch((err) => {

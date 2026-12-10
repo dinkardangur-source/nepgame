@@ -1,13 +1,13 @@
 import * as THREE from 'three';
-import magarMiningSheetUrl from '../assets/images/magar_mining_spritesheet_1796359317845.jpg';
+import magarMiningSheetUrl from '../assets/images/magar_mining_spritesheet.webp';
 
-export const MAGAR_IDLE_PORTRAIT_URL = '/assets/aistudio/chibi_infantry_457b1780.jpg';
+export const MAGAR_IDLE_PORTRAIT_URL = '/assets/aistudio/chibi_infantry_457b1780.webp';
 export const MAGAR_READY_SHEET_URL =
-  '/assets/aistudio/nepali_infantry_walk_march_rally_512px_frames_99c169cc.png';
+  '/assets/aistudio/nepali_infantry_walk_march_rally_512px_frames_99c169cc.webp';
 export const MAGAR_WALK_RALLY_SHEET_URL =
-  '/assets/aistudio/Nepali_Warrior_Animation_Sprite_Sheet-1_a151cd3e.png';
+  '/assets/aistudio/Nepali_Warrior_Animation_Sprite_Sheet-1_a151cd3e.webp';
 export const MAGAR_ATTACK_SHEET_URL =
-  '/assets/aistudio/Nepali_Warrior_Attack_Sprite_Sheet_d31b6b69.png';
+  '/assets/aistudio/Nepali_Warrior_Attack_Sprite_Sheet_d31b6b69.webp';
 export const MAGAR_MINING_SHEET_URL = magarMiningSheetUrl;
 
 export type MagarAnimState = 'idle' | 'walk' | 'attack' | 'mine' | 'rally';

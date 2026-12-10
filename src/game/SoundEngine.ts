@@ -30,6 +30,9 @@ const STORAGE_SFX_ENABLED_KEY = 'himalayan_sfx_enabled';
 const STORAGE_MUSIC_VOL_KEY = 'himalayan_music_volume';
 const STORAGE_SFX_VOL_KEY = 'himalayan_sfx_volume';
 
+const BGM_LOCAL_URL = '/assets/audio/bell_flute_war_theme.m4a';
+const BGM_PROXY_URL = '/api/bgm/suno-theme';
+
 function clamp01(val: number): number {
   if (!Number.isFinite(val)) return 0;
   return Math.max(0, Math.min(1, val));
@@ -162,7 +165,12 @@ class MedievalSoundEngine {
   private unlocked = false;
   private mood: SceneAudioMood = 'world';
 
-  // Music lookahead scheduler
+  // Primary Suno BGM audio element (local bundle -> server proxy -> procedural fallback)
+  private bgmAudio: HTMLAudioElement | null = null;
+  private bgmSourceStage: 'local' | 'proxy' | 'procedural' = 'proxy';
+  private bgmPlayPending = false;
+
+  // Music lookahead scheduler (used when falling back to procedural soundtrack)
   private musicTimerId: number | null = null;
   private nextStepTime = 0;
   private stepIndex = 0;
@@ -214,6 +222,12 @@ class MedievalSoundEngine {
 
   public getSettings(): AudioSettingsState {
     return { ...this.settings };
+  }
+
+  public getActiveMusicTitle(): string {
+    return this.bgmSourceStage === 'procedural'
+      ? 'Strings, Flutes & War Drums'
+      : 'Bell-Flute War Theme';
   }
 
   public subscribe(listener: (s: AudioSettingsState) => void): () => void {
@@ -330,17 +344,107 @@ class MedievalSoundEngine {
     }
 
     if (this.ctx.state === 'suspended') {
+      this.unlocked = true;
+      this.syncBgmPlayback();
       void this.ctx.resume().then(() => {
         this.unlocked = true;
-        this.startMusicScheduler();
+        this.syncBgmPlayback();
         this.ensureLoopSchedulerState();
         this.ensureBirdAmbientTimer();
       });
     } else {
       this.unlocked = true;
-      this.startMusicScheduler();
+      this.syncBgmPlayback();
       this.ensureLoopSchedulerState();
       this.ensureBirdAmbientTimer();
+    }
+  }
+
+  private ensureBgmAudio(): HTMLAudioElement | null {
+    if (typeof window === 'undefined' || typeof Audio === 'undefined') return null;
+    if (this.bgmAudio) return this.bgmAudio;
+
+    const audio = new Audio();
+    audio.loop = true;
+    audio.preload = 'auto';
+    (audio as unknown as { playsInline?: boolean }).playsInline = true;
+    audio.src = this.bgmSourceStage === 'proxy' ? BGM_PROXY_URL : BGM_LOCAL_URL;
+
+    audio.addEventListener('error', () => {
+      this.bgmPlayPending = false;
+      if (this.bgmSourceStage === 'local') {
+        this.bgmSourceStage = 'proxy';
+        audio.src = BGM_PROXY_URL;
+        audio.load();
+        this.syncBgmPlayback();
+      } else if (this.bgmSourceStage === 'proxy') {
+        this.bgmSourceStage = 'procedural';
+        if (!audio.paused) {
+          audio.pause();
+        }
+        this.startMusicScheduler();
+        this.emitSettings();
+      }
+    });
+
+    this.bgmAudio = audio;
+    return audio;
+  }
+
+  private syncBgmPlayback(): void {
+    if (typeof window === 'undefined') return;
+    const shouldPlay =
+      this.unlocked &&
+      !this.settings.muted &&
+      this.settings.musicEnabled &&
+      this.settings.musicVolume > 0.005;
+
+    if (this.bgmSourceStage === 'procedural') {
+      if (this.bgmAudio && !this.bgmAudio.paused) {
+        this.bgmAudio.pause();
+      }
+      if (this.unlocked) {
+        this.startMusicScheduler();
+      }
+      return;
+    }
+
+    if (this.musicTimerId !== null) {
+      window.clearInterval(this.musicTimerId);
+      this.musicTimerId = null;
+    }
+
+    const audio = this.ensureBgmAudio();
+    if (!audio) {
+      this.bgmSourceStage = 'procedural';
+      if (this.unlocked) {
+        this.startMusicScheduler();
+      }
+      return;
+    }
+
+    const targetVol = clamp01(this.settings.musicVolume * 0.68 * this.duckFactor);
+    audio.muted = this.settings.muted || !this.settings.musicEnabled;
+    audio.volume = targetVol;
+
+    if (!shouldPlay) {
+      if (!audio.paused) {
+        audio.pause();
+      }
+      this.bgmPlayPending = false;
+      return;
+    }
+
+    if (audio.paused && !this.bgmPlayPending) {
+      this.bgmPlayPending = true;
+      void audio
+        .play()
+        .then(() => {
+          this.bgmPlayPending = false;
+        })
+        .catch(() => {
+          this.bgmPlayPending = false;
+        });
     }
   }
 
@@ -355,12 +459,14 @@ class MedievalSoundEngine {
   }
 
   private syncBusGains(immediate: boolean): void {
+    this.syncBgmPlayback();
     if (!this.ctx || !this.masterGain || !this.musicGain || !this.sfxGain) return;
     const now = this.ctx.currentTime;
     const masterTarget = this.settings.muted ? 0.0 : 1.0;
-    const musicTarget = this.settings.musicEnabled
-      ? this.settings.musicVolume * 0.44 * this.duckFactor
-      : 0.0;
+    const musicTarget =
+      this.bgmSourceStage === 'procedural' && this.settings.musicEnabled
+        ? this.settings.musicVolume * 0.44 * this.duckFactor
+        : 0.0;
     const sfxTarget = this.settings.sfxEnabled ? this.settings.sfxVolume * 0.92 : 0.0;
 
     if (immediate) {
@@ -687,6 +793,7 @@ class MedievalSoundEngine {
   // ============================================================================
 
   private startMusicScheduler(): void {
+    if (this.bgmSourceStage !== 'procedural') return;
     if (this.musicTimerId !== null || !this.ctx) return;
     this.nextStepTime = this.ctx.currentTime + 0.08;
     this.musicTimerId = window.setInterval(() => {
@@ -695,6 +802,7 @@ class MedievalSoundEngine {
   }
 
   private tickMusicScheduler(): void {
+    if (this.bgmSourceStage !== 'procedural') return;
     if (!this.ctx || !this.musicGain || !this.unlocked) return;
     if (this.ctx.state !== 'running') return;
 

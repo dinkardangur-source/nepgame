@@ -55,7 +55,7 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['favicon.ico', 'favicon-32x32.png', 'apple-touch-icon.png', 'boot-crest.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
+      includeAssets: ['favicon.ico', 'favicon-32x32.png', 'apple-touch-icon.png', 'boot-crest.png', 'og-share.jpg', 'og-logo.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
       manifest: {
         id: '/',
         name: 'Empire of the Rising Towers',
@@ -98,6 +98,8 @@ export default defineConfig({
         globPatterns: [
           '**/*.{js,css,html,ico,svg,woff,woff2,webp}',
           'boot-crest.png',
+          'og-share.jpg',
+          'og-logo.png',
           'pwa-*.png',
           'apple-touch-icon.png',
           'favicon-*.png',
@@ -180,7 +182,7 @@ export default defineConfig({
         ],
       },
       devOptions: {
-        enabled: true,
+        enabled: false,
         type: 'module',
       },
     }),

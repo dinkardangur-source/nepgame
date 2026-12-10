@@ -41,18 +41,11 @@ export interface Unit3DPreviewProps {
   assetStatus?: Asset3DSlotStatus;
 }
 
-const INFANTRY_MODES: Array<{ id: TroopAnimMode; label: string }> = [
+const UNIT_PREVIEW_MODES: Array<{ id: TroopAnimMode; label: string }> = [
   { id: 'idle', label: 'Idle' },
   { id: 'walk', label: 'March' },
   { id: 'attack', label: 'Attack' },
   { id: 'mine', label: 'Mine' },
-  { id: 'rally', label: 'Rally' },
-];
-
-const STANDARD_MODES: Array<{ id: TroopAnimMode; label: string }> = [
-  { id: 'idle', label: 'Idle' },
-  { id: 'walk', label: 'March' },
-  { id: 'attack', label: 'Attack' },
   { id: 'rally', label: 'Rally' },
 ];
 
@@ -76,10 +69,12 @@ export const Unit3DPreview: React.FC<Unit3DPreviewProps> = ({
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [animMode, setAnimMode] = useState<TroopAnimMode>('idle');
-  const [animDir, setAnimDir] = useState<Direction8>('front');
+  const [animDir, setAnimDir] = useState<Direction8>(
+    unitClass === 'cavalry' ? 'frontLeft' : 'front'
+  );
 
   const animModeRef = useRef<TroopAnimMode>('idle');
-  const targetYawRef = useRef<number>(0);
+  const targetYawRef = useRef<number>(unitClass === 'cavalry' ? -Math.PI * 0.25 : 0);
   const dragActiveRef = useRef<boolean>(false);
   const lastDragXRef = useRef<number>(0);
 
@@ -98,13 +93,7 @@ export const Unit3DPreview: React.FC<Unit3DPreviewProps> = ({
         ? 'LIMBU ARCHERY'
         : 'MAGAR INFANTRY');
 
-  const activeModes = unitClass === 'infantry' ? INFANTRY_MODES : STANDARD_MODES;
-
-  useEffect(() => {
-    if (unitClass !== 'infantry' && animMode === 'mine') {
-      setAnimMode('walk');
-    }
-  }, [unitClass, animMode]);
+  const activeModes = UNIT_PREVIEW_MODES;
 
   useEffect(() => {
     animModeRef.current = animMode;
@@ -148,7 +137,7 @@ export const Unit3DPreview: React.FC<Unit3DPreviewProps> = ({
 
     const isCavalry = unitClass === 'cavalry';
     const camera = new THREE.PerspectiveCamera(34, stageW / stageH, 0.1, 40);
-    camera.position.set(0, isCavalry ? 2.15 : 1.85, isCavalry ? 5.25 : 4.25);
+    camera.position.set(0, isCavalry ? 2.25 : 1.85, isCavalry ? 5.95 : 4.25);
     camera.lookAt(0, isCavalry ? 1.25 : 1.05, 0);
 
     const hemi = new THREE.HemisphereLight(0xfef3c7, 0x1e293b, 0.85);
@@ -223,8 +212,7 @@ export const Unit3DPreview: React.FC<Unit3DPreviewProps> = ({
           10,
           dt
         );
-        const cavMode: CavalryAnimMode =
-          animModeRef.current === 'mine' ? 'walk' : (animModeRef.current as CavalryAnimMode);
+        const cavMode = animModeRef.current as CavalryAnimMode;
         updateCavalryGateGuardRig(cavGuard, elapsed, cavGuard.phase, dt, cavMode);
       } else if (footUnit) {
         footUnit.group.rotation.y = THREE.MathUtils.damp(

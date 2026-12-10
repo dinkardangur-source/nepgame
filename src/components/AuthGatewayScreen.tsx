@@ -372,18 +372,19 @@ export const AuthGatewayScreen: React.FC = () => {
               >
                 <div
                   style={{
-                    width: '68px',
-                    height: '68px',
-                    borderRadius: '15px',
+                    width: '74px',
+                    height: '74px',
+                    borderRadius: '10px',
                     overflow: 'hidden',
                     background: '#0a0e14',
+                    border: '1px solid rgba(250, 204, 21, 0.35)',
                     boxShadow: '0 0 28px rgba(250, 204, 21, 0.35)',
                   }}
                 >
                   <img
                     src={royalCrestImg}
                     alt="Royal Crest"
-                    style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                    style={{ width: '100%', height: '100%', objectFit: 'contain' }}
                   />
                 </div>
                 <h2 className="kg-card-title" style={{ fontSize: '21px' }}>
